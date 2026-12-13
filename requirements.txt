@@ -1,0 +1,6 @@
+pandas
+pyarrow
+confluent-kafka
+scikit-learn
+joblib
+streamlit>=1.40
