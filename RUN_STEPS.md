@@ -133,11 +133,12 @@ status row as well.
 
 ## Interactive three-farm replay dashboard
 
-With all three farms prepared and their baseline models fitted, run from the project
-root:
+With all three farms prepared and their baseline models fitted, activate the project's
+virtual environment from the project root. If you have not installed the package into
+that environment yet, run `python -m pip install -e .`, then launch:
 
 ```powershell
-streamlit run src\wind_turbine_anomaly\dashboard.py
+python -m streamlit run src\wind_turbine_anomaly\dashboard.py
 ```
 
 Open the local URL printed by Streamlit. Select one dataset from each farm, choose a

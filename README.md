@@ -117,10 +117,11 @@ root. Important modules include `prepare_care`, `split`, `fit_baseline`,
 ## Interactive three-farm demo
 
 After preparing all farms and fitting their baseline models, launch the local dashboard
-from the project root:
+from the project root with the project's virtual environment activated. If you have not
+installed the package into that environment yet, run `python -m pip install -e .` first.
 
 ```powershell
-streamlit run src\wind_turbine_anomaly\dashboard.py
+python -m streamlit run src\wind_turbine_anomaly\dashboard.py
 ```
 
 Open the local URL Streamlit prints (normally `http://localhost:8501`). Select a
