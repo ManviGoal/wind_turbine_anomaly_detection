@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np, pandas as pd, joblib
 from sklearn.ensemble import HistGradientBoostingRegressor
 from .nbm import pick_targets
+from .scaling import is_near_constant, std_with_floor
 
 warnings.filterwarnings("ignore")
 
@@ -67,31 +68,42 @@ def main():
         if fit.empty or cal.empty:
             raise ValueError(f"dataset {f.stem}: not enough normal training rows for fit/calibration")
         models, feats, mu, sd, rolls, residual_history = {}, {}, {}, {}, {}, {}
+        fitted_targets = []
         for t, _ in targets:
+            if is_near_constant(fit[t]):
+                print(f"dataset {f.stem}: skipping near-constant target {t}", flush=True)
+                continue
             X = [c for c in avg if c != t]
             ok = fit[t].notna()
             if not ok.any():
-                raise ValueError(f"dataset {f.stem}: target {t} has no usable fit rows")
+                continue
             m = HistGradientBoostingRegressor(max_iter=150, random_state=0).fit(fit.loc[ok, X], fit.loc[ok, t])
             res = (cal[t] - m.predict(cal[X])).reset_index(drop=True)
             r = res.rolling(a.window, min_periods=a.window // 2).mean()
             models[t], feats[t] = m, X
             mu[t] = float(r.mean())
-            sd[t] = max(float(r.std()) if r.notna().sum() > 1 else 0.0, 1e-6)
+            sd[t] = std_with_floor(r, fit[t])
             rolls[t] = (r - mu[t]).abs() / sd[t]
             residual_history[t] = res.tail(max(0, a.window - 1)).tolist()
-        if not targets or not any(r.notna().any() for r in rolls.values()):
+            fitted_targets.append(t)
+        if not fitted_targets or not any(r.notna().any() for r in rolls.values()):
             raise ValueError(f"dataset {f.stem}: no usable target residuals for calibration")
         cal_score = pd.DataFrame(rolls).max(axis=1).dropna()
         if cal_score.empty:
             raise ValueError(f"dataset {f.stem}: calibration produced no finite residual scores")
         thr = float(max(a.k_floor, a.thr_mult * cal_score.quantile(0.999)))
         input_mu = cal[avg].mean().fillna(0.0).astype(float).to_dict()
-        input_sd = cal[avg].std().fillna(0.0).clip(lower=1e-6).astype(float).to_dict()
+        input_sd = {
+            feature: std_with_floor(cal[feature], fit[feature])
+            for feature in avg
+        }
+        drift_features = [feature for feature in avg if not is_near_constant(fit[feature])]
         joblib.dump({
             "models": models, "feats": feats, "mu": mu, "sd": sd, "thr": thr,
-            "targets": [t for t, _ in targets], "window": a.window,
-            "features": avg, "input_mu": input_mu, "input_sd": input_sd,
+            "targets": fitted_targets, "window": a.window,
+            "features": avg, "drift_features": drift_features,
+            "input_mu": input_mu, "input_sd": input_sd,
+            "scale_method": "training_range_floor_v1",
             "residual_history": residual_history,
             "train_frac": a.train_frac, "cal_frac": a.cal_frac, "subsample": a.subsample,
             "thr_mult": a.thr_mult, "k_floor": a.k_floor,

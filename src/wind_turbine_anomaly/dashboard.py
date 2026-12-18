@@ -56,6 +56,10 @@ def run_farm(farm, dataset_id, policy, config, delay, run_id, event_queue, stop_
 
     try:
         bundle = joblib.load(model_path)
+        if bundle.get("scale_method") != "training_range_floor_v1":
+            raise ValueError(
+                f"{model_path} uses outdated scaling; rerun fit_baseline.py for Farm {farm}"
+            )
         frame = pd.read_parquet(frame_path).reset_index(drop=True)
         frame["row"] = range(len(frame))
         frame["ts"] = pd.to_datetime(frame.ts)
@@ -107,6 +111,15 @@ def run_farm(farm, dataset_id, policy, config, delay, run_id, event_queue, stop_
             )
 
         metrics = evaluate_dataset(scores[scores.split != "train"], event, persist=36)
+        without_downtime = evaluate_dataset(
+            scores[(scores.split != "train") & (scores.status != 4)],
+            event,
+            persist=36,
+        )
+        metrics.update({
+            f"without_downtime_{key}": value
+            for key, value in without_downtime.items()
+        })
         metrics.update({
             "event_label": event.event_label,
             "event_description": event.event_description,
@@ -214,6 +227,9 @@ def drain_updates(state):
                 "model": update["model_version"],
                 "rows": update["rows_used"],
                 "seconds": round(update["fit_seconds"], 2),
+                "calibration_fault_suspected": update["calibration_fault_suspected"],
+                "calibration_fault_guard_untriggered": update["calibration_fault_guard_untriggered"],
+                "calibration_max_residual_z": update["calibration_max_residual_z"],
             })
         elif kind == "retraining_skipped":
             farm_state["training"] = False
@@ -283,6 +299,11 @@ def render_farm(farm, farm_state):
                 f"{latest['event']} · {latest['rows']:,} rows · "
                 f"{latest['seconds']:.2f}s"
             )
+            if latest.get("calibration_fault_guard_untriggered"):
+                st.warning(
+                    "Calibration window crossed the residual guard threshold "
+                    f"({latest['calibration_max_residual_z']:.2f} z) before it had fired."
+                )
 
     history = farm_state["history"]
     if len(history) > 1:
@@ -298,13 +319,15 @@ def render_farm(farm, farm_state):
             st.metric("Fault event detected", "Yes" if detected else "No")
             st.caption(
                 f"Lead time: {metrics.get('lead_days', float('nan')):.2f} days · "
-                f"False alarms: {metrics.get('false_alarms', 0)} · "
+                f"False alarms: {metrics.get('false_alarms', 0)} "
+                f"(excluding downtime: {metrics.get('without_downtime_false_alarms', 0)}) · "
                 f"Retrains: {metrics.get('retrain_count', 0)}"
             )
         else:
             st.metric("Fault event detected", "N/A — normal dataset")
             st.caption(
-                f"False alarms: {metrics.get('false_alarms', 0)} · "
+                f"False alarms: {metrics.get('false_alarms', 0)} "
+                f"(excluding downtime: {metrics.get('without_downtime_false_alarms', 0)}) · "
                 f"Retrains: {metrics.get('retrain_count', 0)}"
             )
         st.caption(

@@ -34,8 +34,9 @@ python -m wind_turbine_anomaly.split --farms A B C --dev-farms A
 
 ## 2. Fit per-dataset baselines
 
-Run all three commands. The updated model artifacts include calibration statistics that
-the policy simulator needs, so rerun these even if older model files exist:
+Run all three commands. The model artifacts include calibration statistics and the
+training-range scale floor. Rerun these after updating the code, even if older model
+files exist:
 
 ```powershell
 python -m wind_turbine_anomaly.fit_baseline --farm A --farm-dir "data\Wind Farm A"
@@ -67,20 +68,32 @@ test run.
 Default operational rules:
 
 - Fixed schedule: retrain every 30 days.
-- Drift-triggered: retrain when normalized input or residual drift reaches 1.0, with a
-  7-day minimum interval; it has no fault guard or retrain budget.
+- Drift-triggered: retrain when normalized input or residual drift reaches the
+  configurable `drift_trigger_threshold` (default 1.5), with a 7-day minimum interval;
+  it has no fault guard or retrain budget.
 - Proposed policy: require drift severity of at least 1.5, no active residual fault
-  guard (residual z >= 4 blocks for 7 days), a 7-day minimum interval, and no more than
+  guard (residual z >= 5 blocks for 7 days), a 7-day minimum interval, and no more than
   12 retrains per dataset per rolling year. The severity gate and annual budget are the
   explicit cost-aware decision proxy.
+- Drift and guard calculations use normal-operation rows only; a daily batch needs at
+  least 72 such rows or the policy decision is deferred.
 - All retraining policies fit on the previous 30 days of normal-operation rows and
   use 70% of that buffer for fitting and the trailing 30% for recalibration. Retrain
-  count, rows used, and measured fit time are reported as cost measures.
+  count, rows used, and measured fit time are reported as cost measures. Retraining
+  logs flag a calibration segment whose largest standardized residual reaches the
+  configured fault-guard threshold; labels are never used for this warning.
 - An alarm requires 36 contiguous scored source rows above threshold (six hours at
-  10-minute sampling), regardless of status.
+  10-minute sampling). Event and false-alarm metrics are reported both including and
+  excluding downtime rows.
 
-These are explicit starting settings, not established optimal values. Freeze any
-development-tuned settings before running the held-out data.
+On the Farm A development baseline, raising the naive policy trigger from severity 1.0
+to 1.5 reduced trigger days from 179 to 119. With the proposed policy's cost gate at
+1.5, a guard threshold of 5 standardized residual units produced 63 baseline trigger
+days and 298 guard-blocked days; thresholds 4 and 6 produced 22/414 and 79/244,
+respectively. This static-baseline comparison informed the defaults, but is not a full
+adaptive replay or proof of optimality. Freeze any further development-tuned settings
+before running held-out data. The proposed residual trigger is approximately
+`cost_gate * residual_drift_threshold` (1.5 * 2.5 = 3.75), below the 5.0 guard.
 
 ## 4. Frozen evaluation
 
@@ -95,11 +108,12 @@ python -m wind_turbine_anomaly.rq1_experiment --farm C --role test --config resu
 Each run writes role-specific outputs under `results\<farm>\`:
 
 - `rq1_<role>_summary.csv`: detection rate and Wilson CI, lead time, false alarms per
-  turbine-month, and retraining cost.
+  turbine-month, and retraining cost, with alarm metrics both including and excluding
+  downtime rows.
 - `rq1_<role>_per_dataset.csv`: event-level results with turbine, role, and fault type.
 - `scores_rq1_<role>_<policy>.csv`: chronological policy scores and active threshold.
-- `rq1_<role>_retraining_log.csv` and `rq1_<role>_decision_log.csv`: retrain costs and
-  the daily drift/guard decisions.
+- `rq1_<role>_retraining_log.csv` and `rq1_<role>_decision_log.csv`: retrain costs,
+  calibration warnings, and daily drift/guard decisions.
 - `rq1_config_<role>.json`: exact settings used.
 
 The runner stops with an error if a selected dataset has no prediction-period scores.

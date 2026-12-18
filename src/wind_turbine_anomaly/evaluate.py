@@ -50,11 +50,17 @@ def evaluate_dataset(s, ev, persist):
         r["false_alarms"] = int(sum(1 for i in starts if not inw[i] and ts[i] < es))
         r["normal_days"] = float(((ts < es).sum()) / ROWS_PER_DAY)
     else:
-        r.update(detected=np.nan, false_alarms=len(starts), normal_days=len(s) / ROWS_PER_DAY)
+        r.update(
+            detected=np.nan,
+            lead_days=np.nan,
+            elapsed_frac=np.nan,
+            false_alarms=len(starts),
+            normal_days=len(s) / ROWS_PER_DAY,
+        )
     return r
 
 
-def summarise(d):
+def _summarise(d):
     f = d[d.event_label == "anomaly"]
     k, n = int(f.detected.sum()), len(f)
     lo, hi = wilson(k, n)
@@ -67,6 +73,22 @@ def summarise(d):
             "median_elapsed_frac": elapsed.median() if not elapsed.empty else np.nan,
             "false_alarms": int(d.false_alarms.sum()), "normal_days": round(days, 1),
             "fa_per_turbine_month": d.false_alarms.sum() / (days / 30.44) if days else np.nan}
+
+
+def summarise(d):
+    summary = _summarise(d)
+    prefix = "without_downtime_"
+    columns = [c for c in d.columns if c.startswith(prefix)]
+    if columns:
+        without_downtime = d[columns].rename(
+            columns=lambda name: name[len(prefix):]
+        )
+        without_downtime["event_label"] = d.event_label
+        summary.update({
+            f"{prefix}{key}": value
+            for key, value in _summarise(without_downtime).items()
+        })
+    return summary
 
 
 def main():
@@ -89,6 +111,11 @@ def main():
         if s.empty:
             continue
         r = evaluate_dataset(s, ev, a.persist)
+        without_downtime = evaluate_dataset(s[s.status != 4], ev, a.persist)
+        r.update({
+            f"without_downtime_{key}": value
+            for key, value in without_downtime.items()
+        })
         rows.append({"dataset_id": int(ev.dataset_id), "asset_id": ev.asset_id, "role": role.get(ev.dataset_id, "test"),
                      "event_label": ev.event_label, "event_description": ev.event_description, **r})
     d = pd.DataFrame(rows)

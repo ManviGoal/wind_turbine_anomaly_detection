@@ -8,3 +8,4 @@ dist/
 /models/
 /results/
 /care_out/
+.ipynb_checkpoints/

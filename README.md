@@ -7,7 +7,7 @@ and compares four retraining policies:
 
 1. **Static** — keep the initial model.
 2. **Fixed schedule** — retrain every 30 days.
-3. **Drift-triggered** — retrain when normalized input or residual drift reaches 1.0,
+3. **Drift-triggered** — retrain when normalized input or residual drift reaches 1.5,
    with a 7-day minimum interval.
 4. **Fault-aware/cost-aware (proposed)** — require drift severity of at least 1.5, no
    active residual fault guard, a 7-day minimum interval, and available budget within
@@ -18,12 +18,31 @@ not established optima. The policy decision log records daily input/residual dri
 guard state, and action. Retraining cost is reported as retrain count, rows used, and
 measured fit time.
 
+## Dataset attribution
+
+This project uses the **Wind Turbine SCADA Data For Early Fault Detection** dataset by
+Christian Gück and Cyriana Roelofs, published on Zenodo:
+[record 15846963](https://doi.org/10.5281/zenodo.15846963). The dataset is licensed
+under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
+Please retain this attribution and the license when redistributing the dataset or
+adaptations. The source data is not included in this repository. Cite the accompanying
+paper, [“CARE to Compare: A real-world dataset for anomaly detection in wind turbine
+data”](https://doi.org/10.3390/data9120138), when referring to the dataset.
+The project source code is licensed separately under the MIT License; see
+[LICENSE](./LICENSE).
+
 ## Data flow and evaluation
 
 The policy experiment reads prepared Parquet files in chronological daily batches. Each
 policy sees the same data, making the replay deterministic and independent of Kafka
 availability. Event labels are not part of policy decisions; they are used only during
-evaluation.
+evaluation. All statuses are scored for alarm evaluation, but input/residual drift and
+fault-guard decisions use normal-operation rows only. A day needs at least 72 normal
+rows for policy decisions; shorter days are logged as `insufficient_daily_rows`.
+Input drift is the average of the three largest feature-wise standardized shifts rather
+than a maximum across all non-constant features. Near-constant target sensors are
+excluded, and standard-deviation floors are 1% of the corresponding sensor's
+fitting-data range.
 
 Initial models fit on the first 60% of normal-operation training rows and calibrate on
 the next 10%. Policies then score all status rows in the remaining training stream and
@@ -33,9 +52,31 @@ retraining still uses only the previous 30 days of normal-operation rows, with 7
 for fitting and the remaining 30% for recalibration. Alarms require 36 contiguous
 10-minute scored source rows above threshold.
 
-Reported metrics are event-level detection rate with Wilson 95% confidence intervals,
-lead time, false alarms per turbine-month, and retraining cost. These are simplified
-research metrics, **not** the official CARE score.
+Reported metrics include event-level detection rate with Wilson 95% confidence
+intervals, lead time, false alarms per turbine-month, and retraining cost. Alarm metrics
+are reported both including and excluding downtime rows. These are simplified research
+metrics, **not** the official CARE score.
+
+### Farm A development results
+
+The following snapshot uses the 13 Farm A development datasets (6 labelled fault
+events). It is development data, not held-out test performance. In particular, results
+excluding downtime can miss faults that occur during downtime.
+
+| Policy | Detected with downtime | Detected without downtime | False alarms / turbine-month with downtime | False alarms / turbine-month without downtime |
+|---|---:|---:|---:|---:|
+| Static | 3/6 (50.0%) | 0/6 (0.0%) | 4.03 | 4.27 |
+| Fixed schedule | 5/6 (83.3%) | 1/6 (16.7%) | 5.46 | 5.52 |
+
+Development-day decision counts also informed the thresholds: raising the naive
+drift-trigger severity from 1.0 to 1.5 reduced baseline trigger days from 179 to 119.
+For the proposed policy at cost gate 1.5, a guard threshold of 5 standardized residual
+units gave 63 baseline trigger days and 298 guard-blocked days, between the more
+restrictive 4-unit guard (22 and 414) and looser 6-unit guard (79 and 244). These are
+static-baseline development counts, not a fully adaptive policy comparison or proof of
+optimal settings; validate on Farm A development data before freezing configuration.
+With the residual drift scale at 2.5, cost gate 1.5 corresponds to a residual trigger
+near 3.75, leaving a 1.25 z-unit margin before the 5.0 guard.
 
 ## End-to-end quick start (Windows PowerShell)
 
@@ -70,7 +111,7 @@ python -m wind_turbine_anomaly.prepare_care --farm-dir "data\Wind Farm C" --farm
 # Farm A is split by turbine; Farms B/C are test-only
 python -m wind_turbine_anomaly.split --farms A B C --dev-farms A
 
-# Rerun to create artifacts with the current calibration metadata
+# Rerun after upgrading this code; old model artifacts use the previous score scaling.
 python -m wind_turbine_anomaly.fit_baseline --farm A --farm-dir "data\Wind Farm A"
 python -m wind_turbine_anomaly.fit_baseline --farm B --farm-dir "data\Wind Farm B"
 python -m wind_turbine_anomaly.fit_baseline --farm C --farm-dir "data\Wind Farm C"
@@ -102,9 +143,9 @@ required for the RQ1 policy comparison.
 ```text
 src\wind_turbine_anomaly\  Python package and command-line modules
 tests\                    Focused unit tests
-data\                     Public source data, prepared datasets, and splits
-models\                   Per-dataset fitted models
-results\                  Scores, metrics, and policy logs
+data\                     Local source data, prepared datasets, and splits (not committed)
+models\                   Local per-dataset fitted models (not committed)
+results\                  Local scores, metrics, and policy logs (not committed)
 requirements.txt          Runtime dependencies
 pyproject.toml            Editable package/install configuration
 docker-compose.yml        Optional local Kafka broker

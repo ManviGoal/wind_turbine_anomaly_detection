@@ -15,6 +15,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from .evaluate import evaluate_dataset, summarise
+from .scaling import is_near_constant, std_with_floor
 
 
 POLICIES = ("static", "fixed_schedule", "drift_triggered", "fault_aware_cost_aware")
@@ -25,11 +26,13 @@ DEFAULT_CONFIG = {
     "min_retrain_interval_days": 7,
     "input_drift_threshold": 3.0,
     "residual_drift_threshold": 2.5,
-    "fault_guard_z": 4.0,
+    "drift_trigger_threshold": 1.5,
+    "fault_guard_z": 5.0,
     "fault_guard_days": 7,
     "cost_gate": 1.5,
     "max_retrains_per_year": 12,
     "min_buffer_rows": 1000,
+    "min_day_rows": 72,
 }
 
 
@@ -39,7 +42,7 @@ def choose_action(policy, scheduled, severity, guard_active, cooldown_ready, bud
     if policy == "fixed_schedule":
         return "retrain" if scheduled else "none"
     if policy == "drift_triggered":
-        if severity >= 1.0 and cooldown_ready:
+        if severity >= config["drift_trigger_threshold"] and cooldown_ready:
             return "retrain"
         return "none"
     if policy == "fault_aware_cost_aware":
@@ -83,13 +86,16 @@ def score_batch(bundle, batch, tail):
 
 
 def input_drift_z(bundle, batch):
-    features = bundle["features"]
+    features = bundle.get("drift_features", bundle["features"])
+    if not features:
+        return 0.0
     observed = batch[features].dropna(axis=1, how="all")
     means = observed.mean().reindex(features)
     mu = pd.Series(bundle["input_mu"]).reindex(features)
-    sd = pd.Series(bundle["input_sd"]).reindex(features).clip(lower=1e-6)
+    sd = pd.Series(bundle["input_sd"]).reindex(features)
     z = ((means - mu).abs() / sd).replace([np.inf, -np.inf], np.nan)
-    return float(z.max()) if z.notna().any() else 0.0
+    z = z.dropna()
+    return float(z.nlargest(min(3, len(z))).mean()) if not z.empty else 0.0
 
 
 def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_buffer_rows):
@@ -103,6 +109,8 @@ def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_
     models, mu, sd, residual_history, rolls = {}, {}, {}, {}, {}
     feats = template["feats"]
     for target in template["targets"]:
+        if is_near_constant(fit[target]):
+            continue
         usable = fit[target].notna()
         if not usable.any():
             return None
@@ -114,25 +122,53 @@ def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_
             return None
         models[target] = model
         mu[target] = float(rolling.mean())
-        sd[target] = max(float(rolling.std()) if rolling.notna().sum() > 1 else 0.0, 1e-6)
+        sd[target] = std_with_floor(rolling, fit[target])
         rolls[target] = (rolling - mu[target]).abs() / sd[target]
         residual_history[target] = residual.tail(max(0, template["window"] - 1)).tolist()
 
+    if not models:
+        return None
     calibration_scores = pd.DataFrame(rolls).max(axis=1).dropna()
     if calibration_scores.empty:
         return None
+    prior_model_calibration_z = []
+    for target in template["targets"]:
+        prior_residual = cal[target] - template["models"][target].predict(
+            cal[feats[target]]
+        )
+        prior_rolling = prior_residual.rolling(
+            template["window"],
+            min_periods=max(1, template["window"] // 2),
+        ).mean()
+        prior_model_calibration_z.append(
+            (prior_rolling - template["mu"][target]).abs() / template["sd"][target]
+        )
+    prior_calibration_scores = pd.concat(prior_model_calibration_z, axis=1).max(axis=1).dropna()
+    if prior_calibration_scores.empty:
+        return None
     features = template["features"]
     input_mu = cal[features].mean().fillna(0.0).astype(float).to_dict()
-    input_sd = cal[features].std().fillna(0.0).clip(lower=1e-6).astype(float).to_dict()
+    input_sd = {
+        feature: std_with_floor(cal[feature], fit[feature])
+        for feature in features
+    }
+    drift_features = [
+        feature for feature in features if not is_near_constant(fit[feature])
+    ]
     return {
         **template,
+        "targets": list(models),
+        "feats": {target: feats[target] for target in models},
         "models": models,
         "mu": mu,
         "sd": sd,
         "residual_history": residual_history,
         "input_mu": input_mu,
         "input_sd": input_sd,
+        "drift_features": drift_features,
+        "scale_method": "training_range_floor_v1",
         "thr": float(max(k_floor, thr_mult * calibration_scores.quantile(0.999))),
+        "calibration_fault_z": float(prior_calibration_scores.max()),
     }
 
 
@@ -156,6 +192,7 @@ def simulate_dataset(
 
     bundle = template
     tail = initial_tail(bundle)
+    decision_tail = initial_tail(bundle)
     last_retrain = monitor_frame.ts.iloc[0].floor("D")
     next_schedule = last_retrain + timedelta(days=config["fixed_interval_days"])
     guard_until = pd.Timestamp.min
@@ -176,24 +213,41 @@ def simulate_dataset(
         output["thr"] = bundle["thr"]
         scores.append(output)
 
-        input_z = input_drift_z(bundle, day_rows)
-        residual_z = float(np.max(score[score >= 0])) if np.any(score >= 0) else 0.0
-        severity = max(
-            input_z / config["input_drift_threshold"],
-            residual_z / config["residual_drift_threshold"],
-        )
-        if residual_z >= config["fault_guard_z"]:
-            guard_until = max(guard_until, day + timedelta(days=config["fault_guard_days"]))
+        normal_mask = day_rows.is_normal_op.astype(bool).to_numpy()
+        normal_rows = day_rows.loc[normal_mask]
+        enough_normal_rows = len(normal_rows) >= config["min_day_rows"]
         guard_active = day < guard_until
-        scheduled = policy == "fixed_schedule" and day >= next_schedule
+        if enough_normal_rows:
+            normal_score, _, decision_tail, _ = score_batch(
+                bundle, normal_rows, decision_tail
+            )
+            input_z = input_drift_z(bundle, normal_rows)
+            residual_z = float(np.max(normal_score[normal_score >= 0])) if np.any(normal_score >= 0) else 0.0
+            severity = max(
+                input_z / config["input_drift_threshold"],
+                residual_z / config["residual_drift_threshold"],
+            )
+            if residual_z >= config["fault_guard_z"]:
+                guard_until = max(guard_until, day + timedelta(days=config["fault_guard_days"]))
+            guard_active = day < guard_until
+        else:
+            input_z = residual_z = severity = np.nan
+        scheduled = (
+            enough_normal_rows
+            and policy == "fixed_schedule"
+            and day >= next_schedule
+        )
         cooldown_ready = (day - last_retrain).total_seconds() >= (
             config["min_retrain_interval_days"] * 86400
         )
         budget_available = sum(
             stamp > day - timedelta(days=365) for stamp in retrain_times
         ) < config["max_retrains_per_year"]
-        action = choose_action(
-            policy, scheduled, severity, guard_active, cooldown_ready, budget_available, config
+        action = (
+            choose_action(
+                policy, scheduled, severity, guard_active, cooldown_ready, budget_available, config
+            )
+            if enough_normal_rows else "insufficient_daily_rows"
         )
         if scheduled:
             next_schedule = day + timedelta(days=config["fixed_interval_days"])
@@ -201,6 +255,8 @@ def simulate_dataset(
             "dataset_id": int(day_rows.dataset_id.iloc[0]),
             "policy": policy,
             "day": day,
+            "rows_scored": len(day_rows),
+            "normal_rows": len(normal_rows),
             "input_drift_z": input_z,
             "residual_drift_z": residual_z,
             "severity": severity,
@@ -215,6 +271,7 @@ def simulate_dataset(
                 "day_number": day_number,
                 "total_days": total_days,
                 "rows_scored": len(day_rows),
+                "normal_rows": len(normal_rows),
                 "score": float(np.max(score)) if len(score) else np.nan,
                 "threshold": float(bundle["thr"]),
                 "top_sensor": str(top_sensor[int(np.argmax(score))]) if len(score) else "",
@@ -290,14 +347,24 @@ def simulate_dataset(
             continue
         bundle = updated
         tail = initial_tail(bundle)
+        decision_tail = initial_tail(bundle)
         last_retrain = day
         retrain_times.append(day)
         previous_version = model_version
         model_version += 1
+        calibration_fault_suspected = (
+            updated["calibration_fault_z"] >= config["fault_guard_z"]
+        )
         retrains.append({
             "dataset_id": int(day_rows.dataset_id.iloc[0]), "policy": policy,
             "timestamp": end_time, "status": "retrained",
             "rows_used": len(history), "fit_seconds": elapsed,
+            "fault_guard_active_before_retrain": guard_active,
+            "calibration_fault_suspected": calibration_fault_suspected,
+            "calibration_fault_guard_untriggered": (
+                calibration_fault_suspected and not guard_active
+            ),
+            "calibration_max_residual_z": updated["calibration_fault_z"],
         })
         if on_update:
             on_update({
@@ -308,6 +375,12 @@ def simulate_dataset(
                 "from_version": previous_version,
                 "model_version": model_version,
                 "threshold": float(bundle["thr"]),
+                "fault_guard_active_before_retrain": guard_active,
+                "calibration_fault_suspected": calibration_fault_suspected,
+                "calibration_fault_guard_untriggered": (
+                    calibration_fault_suspected and not guard_active
+                ),
+                "calibration_max_residual_z": updated["calibration_fault_z"],
             })
         if day_delay_seconds > 0:
             time.sleep(day_delay_seconds)
@@ -326,7 +399,8 @@ def load_config(path):
         if key.endswith("_days") or key.endswith("_rows") or key == "max_retrains_per_year":
             if value <= 0:
                 raise ValueError(f"{key} must be positive")
-    for key in ("input_drift_threshold", "residual_drift_threshold", "fault_guard_z", "cost_gate"):
+    for key in ("input_drift_threshold", "residual_drift_threshold", "drift_trigger_threshold",
+                "fault_guard_z", "cost_gate"):
         if config[key] <= 0:
             raise ValueError(f"{key} must be positive")
     if not 0 < config["retrain_fit_frac"] < 1:
@@ -382,7 +456,7 @@ def main():
                 raise FileNotFoundError(f"missing model or prepared data for dataset {dataset_id}: {model_path}, {data_path}")
             bundle = joblib.load(model_path)
             required = ("features", "input_mu", "input_sd", "residual_history", "train_frac", "cal_frac",
-                        "subsample", "thr_mult", "k_floor")
+                        "subsample", "thr_mult", "k_floor", "scale_method", "drift_features")
             missing = [key for key in required if key not in bundle]
             if missing:
                 raise ValueError(
@@ -405,6 +479,13 @@ def main():
 
             prediction = scores[scores.split != "train"]
             metrics = evaluate_dataset(prediction, event, persist=36)
+            without_downtime = evaluate_dataset(
+                prediction[prediction.status != 4], event, persist=36
+            )
+            metrics.update({
+                f"without_downtime_{key}": value
+                for key, value in without_downtime.items()
+            })
             successful = retrains[retrains.status == "retrained"] if not retrains.empty else retrains
             metrics.update({
                 "farm": args.farm,
