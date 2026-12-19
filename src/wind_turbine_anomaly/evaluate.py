@@ -13,6 +13,12 @@ from pathlib import Path
 import numpy as np, pandas as pd
 
 ROWS_PER_DAY = 144
+DOWNTIME_STATUS = 4
+DOWNTIME_FILTER_DESCRIPTION = "status 4 excluded; status 3 service retained"
+
+
+def exclude_downtime_rows(scores):
+    return scores[scores.status != DOWNTIME_STATUS]
 
 
 def wilson(k, n, z=1.96):
@@ -72,7 +78,8 @@ def _summarise(d):
             "median_lead_days": lead.median() if not lead.empty else np.nan,
             "median_elapsed_frac": elapsed.median() if not elapsed.empty else np.nan,
             "false_alarms": int(d.false_alarms.sum()), "normal_days": round(days, 1),
-            "fa_per_turbine_month": d.false_alarms.sum() / (days / 30.44) if days else np.nan}
+            "fa_per_turbine_month": d.false_alarms.sum() / (days / 30.44) if days else np.nan,
+            "downtime_exclusion": DOWNTIME_FILTER_DESCRIPTION}
 
 
 def summarise(d):
@@ -111,12 +118,13 @@ def main():
         if s.empty:
             continue
         r = evaluate_dataset(s, ev, a.persist)
-        without_downtime = evaluate_dataset(s[s.status != 4], ev, a.persist)
+        without_downtime = evaluate_dataset(exclude_downtime_rows(s), ev, a.persist)
         r.update({
             f"without_downtime_{key}": value
             for key, value in without_downtime.items()
         })
         rows.append({"dataset_id": int(ev.dataset_id), "asset_id": ev.asset_id, "role": role.get(ev.dataset_id, "test"),
+                     "downtime_exclusion": DOWNTIME_FILTER_DESCRIPTION,
                      "event_label": ev.event_label, "event_description": ev.event_description, **r})
     d = pd.DataFrame(rows)
     d.to_csv(res / f"eval_{a.label}_per_dataset.csv", index=False)

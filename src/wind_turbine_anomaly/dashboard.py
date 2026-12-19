@@ -9,7 +9,11 @@ import joblib
 import pandas as pd
 import streamlit as st
 
-from wind_turbine_anomaly.evaluate import evaluate_dataset
+from wind_turbine_anomaly.evaluate import (
+    DOWNTIME_FILTER_DESCRIPTION,
+    exclude_downtime_rows,
+    evaluate_dataset,
+)
 from wind_turbine_anomaly.rq1_experiment import (
     POLICIES,
     load_config,
@@ -112,7 +116,7 @@ def run_farm(farm, dataset_id, policy, config, delay, run_id, event_queue, stop_
 
         metrics = evaluate_dataset(scores[scores.split != "train"], event, persist=36)
         without_downtime = evaluate_dataset(
-            scores[(scores.split != "train") & (scores.status != 4)],
+            exclude_downtime_rows(scores[scores.split != "train"]),
             event,
             persist=36,
         )
@@ -121,12 +125,22 @@ def run_farm(farm, dataset_id, policy, config, delay, run_id, event_queue, stop_
             for key, value in without_downtime.items()
         })
         metrics.update({
+            "downtime_exclusion": DOWNTIME_FILTER_DESCRIPTION,
             "event_label": event.event_label,
             "event_description": event.event_description,
             "retrain_count": int((retrains.status == "retrained").sum()) if not retrains.empty else 0,
+            "retrain_attempt_count": int(
+                (retrains.status != "skipped_insufficient_history").sum()
+            ) if not retrains.empty else 0,
             "retrain_seconds": float(
-                retrains.loc[retrains.status == "retrained", "fit_seconds"].sum()
+                retrains.loc[retrains.status != "skipped_insufficient_history", "fit_seconds"].sum()
             ) if not retrains.empty else 0.0,
+            "calibration_guard_misses": int(
+                retrains.get("calibration_guard_miss", pd.Series(dtype=bool)).fillna(False).sum()
+            ) if not retrains.empty else 0,
+            "calibration_veto_count": int(
+                (retrains.status == "rejected_calibration_fault").sum()
+            ) if not retrains.empty else 0,
         })
         pd.DataFrame([metrics]).to_csv(output_dir / f"metrics_{prefix}.csv", index=False)
         event_queue.put({
@@ -228,8 +242,21 @@ def drain_updates(state):
                 "rows": update["rows_used"],
                 "seconds": round(update["fit_seconds"], 2),
                 "calibration_fault_suspected": update["calibration_fault_suspected"],
-                "calibration_fault_guard_untriggered": update["calibration_fault_guard_untriggered"],
-                "calibration_max_residual_z": update["calibration_max_residual_z"],
+                "calibration_guard_miss": update["calibration_guard_miss"],
+                "calibration_veto_applied": update["calibration_veto_applied"],
+                "calibration_fault_z": update["calibration_fault_z"],
+            })
+        elif kind == "retraining_rejected":
+            farm_state["training"] = False
+            farm_state["status"] = "Candidate rejected by calibration guard"
+            farm_state["events"].append({
+                "time": str(update["day"]),
+                "event": "Candidate rejected by calibration guard",
+                "model": update["model_version"],
+                "rows": update["rows_used"],
+                "seconds": round(update["fit_seconds"], 2),
+                "calibration_guard_miss": update["calibration_guard_miss"],
+                "calibration_fault_z": update["calibration_fault_z"],
             })
         elif kind == "retraining_skipped":
             farm_state["training"] = False
@@ -299,11 +326,16 @@ def render_farm(farm, farm_state):
                 f"{latest['event']} · {latest['rows']:,} rows · "
                 f"{latest['seconds']:.2f}s"
             )
-            if latest.get("calibration_fault_guard_untriggered"):
+            if latest.get("calibration_guard_miss"):
                 st.warning(
                     "Calibration window crossed the residual guard threshold "
-                    f"({latest['calibration_max_residual_z']:.2f} z) before it had fired."
+                    f"({latest['calibration_fault_z']:.2f} z) before it had fired."
                 )
+        elif latest["event"].startswith("Candidate rejected"):
+            st.warning(
+                f"Candidate not activated · calibration residual "
+                f"{latest['calibration_fault_z']:.2f} z reached the guard threshold."
+            )
 
     history = farm_state["history"]
     if len(history) > 1:
@@ -321,19 +353,24 @@ def render_farm(farm, farm_state):
                 f"Lead time: {metrics.get('lead_days', float('nan')):.2f} days · "
                 f"False alarms: {metrics.get('false_alarms', 0)} "
                 f"(excluding downtime: {metrics.get('without_downtime_false_alarms', 0)}) · "
-                f"Retrains: {metrics.get('retrain_count', 0)}"
+                f"Retrains: {metrics.get('retrain_count', 0)} "
+                f"(vetoes: {metrics.get('calibration_veto_count', 0)}, "
+                f"guard misses: {metrics.get('calibration_guard_misses', 0)})"
             )
         else:
             st.metric("Fault event detected", "N/A — normal dataset")
             st.caption(
                 f"False alarms: {metrics.get('false_alarms', 0)} "
                 f"(excluding downtime: {metrics.get('without_downtime_false_alarms', 0)}) · "
-                f"Retrains: {metrics.get('retrain_count', 0)}"
+                f"Retrains: {metrics.get('retrain_count', 0)} "
+                f"(vetoes: {metrics.get('calibration_veto_count', 0)}, "
+                f"guard misses: {metrics.get('calibration_guard_misses', 0)})"
             )
         st.caption(
             f"Evaluation label (shown after replay): {metrics['event_label']} "
             f"{'— ' + str(metrics['event_description']) if pd.notna(metrics['event_description']) else ''}"
         )
+        st.caption(f"Downtime filter: {metrics['downtime_exclusion']}")
         st.caption(f"Saved run output: `{farm_state['output_dir']}`")
     if farm_state.get("error"):
         st.error(farm_state["error"])

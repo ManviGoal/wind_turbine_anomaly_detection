@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from wind_turbine_anomaly.evaluate import evaluate_dataset
+from wind_turbine_anomaly.evaluate import evaluate_dataset, exclude_downtime_rows
 
 
 class AlarmPersistenceTests(unittest.TestCase):
@@ -44,6 +44,14 @@ class AlarmPersistenceTests(unittest.TestCase):
 
         self.assertEqual(summary["false_alarms"], 1)
         self.assertEqual(summary["without_downtime_false_alarms"], 0)
+
+    def test_downtime_exclusion_keeps_service_rows(self):
+        scored = self.scores([0, 1])
+        scored["status"] = [3, 4]
+
+        filtered = exclude_downtime_rows(scored)
+
+        self.assertEqual(filtered.status.tolist(), [3])
 
 
 if __name__ == "__main__":

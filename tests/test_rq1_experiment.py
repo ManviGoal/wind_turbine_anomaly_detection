@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -111,7 +112,7 @@ class PolicyDecisionTests(unittest.TestCase):
             updated["sd"]["variable"],
             relative_std_floor(history.iloc[:840:1]["variable"]),
         )
-        self.assertGreater(updated["calibration_fault_z"], 5.0)
+        self.assertGreater(updated["prior_model_calibration_z"], 5.0)
 
     def test_proposed_policy_requires_severity_guard_budget_and_cooldown(self):
         self.assertEqual(
@@ -250,6 +251,65 @@ class PolicyDecisionTests(unittest.TestCase):
         self.assertEqual(prediction_day.normal_rows, 72)
         self.assertFalse(prediction_day.fault_guard_active)
         self.assertLess(prediction_day.residual_drift_z, DEFAULT_CONFIG["fault_guard_z"])
+
+    def test_candidate_calibration_veto_applies_only_to_proposed_policy(self):
+        size = 5000
+        frame = pd.DataFrame({
+            "dataset_id": [10] * size,
+            "row": range(size),
+            "ts": pd.date_range("2023-01-01", periods=size, freq="10min"),
+            "split": ["train"] * size,
+            "status": [0] * size,
+            "is_normal_op": [True] * size,
+            "sensor": [1.0] * size,
+            "drift": [100.0] * size,
+        })
+        bundle = {
+            "models": {"sensor": ConstantModel()},
+            "feats": {"sensor": []},
+            "targets": ["sensor"],
+            "features": ["drift"],
+            "drift_features": ["drift"],
+            "mu": {"sensor": 0.0},
+            "sd": {"sensor": 1.0},
+            "thr": 10.0,
+            "window": 2,
+            "residual_history": {"sensor": [1.0]},
+            "train_frac": 0.6,
+            "cal_frac": 0.1,
+            "subsample": 1,
+            "thr_mult": 1.2,
+            "k_floor": 3.0,
+            "input_mu": {"drift": 0.0},
+            "input_sd": {"drift": 1.0},
+        }
+        candidate = {
+            **bundle,
+            "calibration_fault_z": 6.0,
+            "candidate_calibration_fault_z": 6.0,
+            "prior_model_calibration_z": 2.0,
+        }
+
+        for policy, expected_status, veto_applied in (
+            ("fault_aware_cost_aware", "rejected_calibration_fault", True),
+            ("drift_triggered", "retrained", False),
+        ):
+            updates = []
+            with patch(
+                "wind_turbine_anomaly.rq1_experiment.fit_bundle",
+                return_value=candidate,
+            ):
+                _, retrains, _ = simulate_dataset(
+                    frame, bundle, policy, DEFAULT_CONFIG, on_update=updates.append
+                )
+
+            self.assertEqual(retrains.status.tolist(), [expected_status])
+            self.assertTrue(retrains.iloc[0].calibration_veto_applied == veto_applied)
+            self.assertTrue(retrains.iloc[0].calibration_guard_miss)
+            self.assertEqual(
+                any(update["type"] == "retraining_complete" for update in updates),
+                not veto_applied,
+            )
 
 
 if __name__ == "__main__":

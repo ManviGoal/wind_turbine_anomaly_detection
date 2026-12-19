@@ -14,7 +14,12 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from .evaluate import evaluate_dataset, summarise
+from .evaluate import (
+    DOWNTIME_FILTER_DESCRIPTION,
+    exclude_downtime_rows,
+    evaluate_dataset,
+    summarise,
+)
 from .scaling import is_near_constant, std_with_floor
 
 
@@ -62,14 +67,18 @@ def initial_tail(bundle):
     return pd.DataFrame(bundle.get("residual_history", {}), dtype=float)
 
 
-def score_batch(bundle, batch, tail):
+def residual_batch(bundle, batch):
     targets = bundle["targets"]
     if not targets:
         raise ValueError("model bundle contains no target sensors")
     residuals = pd.DataFrame(index=batch.index)
     for target in targets:
         residuals[target] = batch[target] - bundle["models"][target].predict(batch[bundle["feats"][target]])
+    return residuals
 
+
+def score_residuals(bundle, residuals, tail):
+    targets = bundle["targets"]
     previous = tail if tail is not None else pd.DataFrame(columns=targets)
     full = pd.concat([previous, residuals[targets]], ignore_index=True)
     window = int(bundle["window"])
@@ -83,6 +92,10 @@ def score_batch(bundle, batch, tail):
     top = np.asarray(targets)[values.argmax(axis=1)]
     new_tail = full.iloc[-(window - 1):] if window > 1 else full.iloc[0:0]
     return scores, top, new_tail, z
+
+
+def score_batch(bundle, batch, tail):
+    return score_residuals(bundle, residual_batch(bundle, batch), tail)
 
 
 def input_drift_z(bundle, batch):
@@ -155,6 +168,8 @@ def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_
     drift_features = [
         feature for feature in features if not is_near_constant(fit[feature])
     ]
+    candidate_calibration_z = float(calibration_scores.max())
+    prior_calibration_z = float(prior_calibration_scores.max())
     return {
         **template,
         "targets": list(models),
@@ -168,7 +183,9 @@ def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_
         "drift_features": drift_features,
         "scale_method": "training_range_floor_v1",
         "thr": float(max(k_floor, thr_mult * calibration_scores.quantile(0.999))),
-        "calibration_fault_z": float(prior_calibration_scores.max()),
+        "calibration_fault_z": candidate_calibration_z,
+        "candidate_calibration_fault_z": candidate_calibration_z,
+        "prior_model_calibration_z": prior_calibration_z,
     }
 
 
@@ -194,6 +211,7 @@ def simulate_dataset(
     tail = initial_tail(bundle)
     decision_tail = initial_tail(bundle)
     last_retrain = monitor_frame.ts.iloc[0].floor("D")
+    last_retrain_attempt = last_retrain
     next_schedule = last_retrain + timedelta(days=config["fixed_interval_days"])
     guard_until = pd.Timestamp.min
     retrain_times, scores, decisions, retrains = [], [], [], []
@@ -206,7 +224,8 @@ def simulate_dataset(
             break
         if day_rows.empty:
             continue
-        score, top_sensor, tail, _ = score_batch(bundle, day_rows, tail)
+        day_residuals = residual_batch(bundle, day_rows)
+        score, top_sensor, tail, _ = score_residuals(bundle, day_residuals, tail)
         output = day_rows[["dataset_id", "row", "ts", "split", "status", "is_normal_op"]].copy()
         output["score"] = score
         output["top_sensor"] = top_sensor
@@ -218,8 +237,9 @@ def simulate_dataset(
         enough_normal_rows = len(normal_rows) >= config["min_day_rows"]
         guard_active = day < guard_until
         if enough_normal_rows:
-            normal_score, _, decision_tail, _ = score_batch(
-                bundle, normal_rows, decision_tail
+            normal_residuals = day_residuals.loc[normal_rows.index]
+            normal_score, _, decision_tail, _ = score_residuals(
+                bundle, normal_residuals, decision_tail
             )
             input_z = input_drift_z(bundle, normal_rows)
             residual_z = float(np.max(normal_score[normal_score >= 0])) if np.any(normal_score >= 0) else 0.0
@@ -237,7 +257,7 @@ def simulate_dataset(
             and policy == "fixed_schedule"
             and day >= next_schedule
         )
-        cooldown_ready = (day - last_retrain).total_seconds() >= (
+        cooldown_ready = (day - last_retrain_attempt).total_seconds() >= (
             config["min_retrain_interval_days"] * 86400
         )
         budget_available = sum(
@@ -345,6 +365,44 @@ def simulate_dataset(
             if day_delay_seconds > 0:
                 time.sleep(day_delay_seconds)
             continue
+        last_retrain_attempt = day
+        calibration_fault_suspected = (
+            updated["candidate_calibration_fault_z"] >= config["fault_guard_z"]
+        )
+        calibration_guard_miss = calibration_fault_suspected and not guard_active
+        calibration_veto_applied = (
+            policy == "fault_aware_cost_aware" and calibration_fault_suspected
+        )
+        if calibration_veto_applied:
+            retrains.append({
+                "dataset_id": int(day_rows.dataset_id.iloc[0]), "policy": policy,
+                "timestamp": end_time, "status": "rejected_calibration_fault",
+                "rows_used": len(history), "fit_seconds": elapsed,
+                "fault_guard_active_before_retrain": guard_active,
+                "calibration_fault_suspected": calibration_fault_suspected,
+                "calibration_guard_miss": calibration_guard_miss,
+                "calibration_veto_applied": True,
+                "calibration_fault_z": updated["calibration_fault_z"],
+                "candidate_calibration_fault_z": updated["candidate_calibration_fault_z"],
+                "prior_model_calibration_z": updated["prior_model_calibration_z"],
+            })
+            if on_update:
+                on_update({
+                    "type": "retraining_rejected",
+                    "day": day,
+                    "reason": "candidate_calibration_fault",
+                    "rows_used": len(history),
+                    "fit_seconds": elapsed,
+                    "model_version": model_version,
+                    "calibration_fault_z": updated["calibration_fault_z"],
+                    "candidate_calibration_fault_z": updated["candidate_calibration_fault_z"],
+                    "prior_model_calibration_z": updated["prior_model_calibration_z"],
+                    "fault_guard_active_before_retrain": guard_active,
+                    "calibration_guard_miss": calibration_guard_miss,
+                })
+            if day_delay_seconds > 0:
+                time.sleep(day_delay_seconds)
+            continue
         bundle = updated
         tail = initial_tail(bundle)
         decision_tail = initial_tail(bundle)
@@ -352,19 +410,17 @@ def simulate_dataset(
         retrain_times.append(day)
         previous_version = model_version
         model_version += 1
-        calibration_fault_suspected = (
-            updated["calibration_fault_z"] >= config["fault_guard_z"]
-        )
         retrains.append({
             "dataset_id": int(day_rows.dataset_id.iloc[0]), "policy": policy,
             "timestamp": end_time, "status": "retrained",
             "rows_used": len(history), "fit_seconds": elapsed,
             "fault_guard_active_before_retrain": guard_active,
             "calibration_fault_suspected": calibration_fault_suspected,
-            "calibration_fault_guard_untriggered": (
-                calibration_fault_suspected and not guard_active
-            ),
-            "calibration_max_residual_z": updated["calibration_fault_z"],
+            "calibration_guard_miss": calibration_guard_miss,
+            "calibration_veto_applied": False,
+            "calibration_fault_z": updated["calibration_fault_z"],
+            "candidate_calibration_fault_z": updated["candidate_calibration_fault_z"],
+            "prior_model_calibration_z": updated["prior_model_calibration_z"],
         })
         if on_update:
             on_update({
@@ -377,10 +433,11 @@ def simulate_dataset(
                 "threshold": float(bundle["thr"]),
                 "fault_guard_active_before_retrain": guard_active,
                 "calibration_fault_suspected": calibration_fault_suspected,
-                "calibration_fault_guard_untriggered": (
-                    calibration_fault_suspected and not guard_active
-                ),
-                "calibration_max_residual_z": updated["calibration_fault_z"],
+                "calibration_guard_miss": calibration_guard_miss,
+                "calibration_veto_applied": False,
+                "calibration_fault_z": updated["calibration_fault_z"],
+                "candidate_calibration_fault_z": updated["candidate_calibration_fault_z"],
+                "prior_model_calibration_z": updated["prior_model_calibration_z"],
             })
         if day_delay_seconds > 0:
             time.sleep(day_delay_seconds)
@@ -480,13 +537,17 @@ def main():
             prediction = scores[scores.split != "train"]
             metrics = evaluate_dataset(prediction, event, persist=36)
             without_downtime = evaluate_dataset(
-                prediction[prediction.status != 4], event, persist=36
+                exclude_downtime_rows(prediction), event, persist=36
             )
             metrics.update({
                 f"without_downtime_{key}": value
                 for key, value in without_downtime.items()
             })
             successful = retrains[retrains.status == "retrained"] if not retrains.empty else retrains
+            attempted = (
+                retrains[retrains.status != "skipped_insufficient_history"]
+                if not retrains.empty else retrains
+            )
             metrics.update({
                 "farm": args.farm,
                 "dataset_id": dataset_id,
@@ -495,9 +556,17 @@ def main():
                 "event_label": event.event_label,
                 "event_description": event.event_description,
                 "policy": policy,
+                "downtime_exclusion": DOWNTIME_FILTER_DESCRIPTION,
                 "retrain_count": len(successful),
-                "retrain_seconds": float(successful.fit_seconds.sum()) if not successful.empty else 0.0,
-                "retrain_rows": int(successful.rows_used.sum()) if not successful.empty else 0,
+                "retrain_attempt_count": len(attempted),
+                "retrain_seconds": float(attempted.fit_seconds.sum()) if not attempted.empty else 0.0,
+                "retrain_rows": int(attempted.rows_used.sum()) if not attempted.empty else 0,
+                "calibration_guard_misses": int(
+                    retrains.get("calibration_guard_miss", pd.Series(dtype=bool)).fillna(False).sum()
+                ) if not retrains.empty else 0,
+                "calibration_veto_count": int(
+                    (retrains.status == "rejected_calibration_fault").sum()
+                ) if not retrains.empty else 0,
             })
             per_dataset.append(metrics)
             print(f"{policy}: dataset {dataset_id}, scored {len(scores)} rows, retrains {len(successful)}", flush=True)
@@ -515,9 +584,13 @@ def main():
             "policy": policy,
             "role": role,
             "retrain_count": int(group.retrain_count.sum()),
+            "retrain_attempt_count": int(group.retrain_attempt_count.sum()),
             "retrain_seconds": round(float(group.retrain_seconds.sum()), 3),
             "mean_retrains_per_dataset": float(group.retrain_count.mean()),
             "retrain_rows": int(group.retrain_rows.sum()),
+            "calibration_guard_misses": int(group.calibration_guard_misses.sum()),
+            "calibration_veto_count": int(group.calibration_veto_count.sum()),
+            "downtime_exclusion": DOWNTIME_FILTER_DESCRIPTION,
         })
         summaries.append(summary)
     summary_df = pd.DataFrame(summaries)

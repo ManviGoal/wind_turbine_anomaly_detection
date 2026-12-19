@@ -76,24 +76,32 @@ Default operational rules:
   12 retrains per dataset per rolling year. The severity gate and annual budget are the
   explicit cost-aware decision proxy.
 - Drift and guard calculations use normal-operation rows only; a daily batch needs at
-  least 72 such rows or the policy decision is deferred.
+  least 72 such rows or the policy decision is deferred. Normal residuals from skipped
+  days are omitted, so the next eligible day's decision rolling window resumes from the
+  previous tail across the gap.
 - All retraining policies fit on the previous 30 days of normal-operation rows and
   use 70% of that buffer for fitting and the trailing 30% for recalibration. Retrain
   count, rows used, and measured fit time are reported as cost measures. Retraining
-  logs flag a calibration segment whose largest standardized residual reaches the
-  configured fault-guard threshold; labels are never used for this warning.
+  logs flag a calibration segment whose largest candidate-model standardized residual
+  reaches the configured fault-guard threshold; for the proposed policy this vetoes
+  the model swap. The naive and fixed-schedule policies log the same signal without
+  applying the veto, allowing guard misses to be counted. Labels are never used.
 - An alarm requires 36 contiguous scored source rows above threshold (six hours at
-  10-minute sampling). Event and false-alarm metrics are reported both including and
-  excluding downtime rows.
+  10-minute sampling). Event and false-alarm metrics are reported both including all
+  statuses and excluding status 4 only; status 3 service rows remain included. The
+  result files identify this filter as `status 4 excluded; status 3 service retained`.
 
-On the Farm A development baseline, raising the naive policy trigger from severity 1.0
-to 1.5 reduced trigger days from 179 to 119. With the proposed policy's cost gate at
-1.5, a guard threshold of 5 standardized residual units produced 63 baseline trigger
-days and 298 guard-blocked days; thresholds 4 and 6 produced 22/414 and 79/244,
-respectively. This static-baseline comparison informed the defaults, but is not a full
-adaptive replay or proof of optimality. Freeze any further development-tuned settings
-before running held-out data. The proposed residual trigger is approximately
-`cost_gate * residual_drift_threshold` (1.5 * 2.5 = 3.75), below the 5.0 guard.
+On the Farm A development baseline, the updated 1%-of-training-range scale floor was
+used to compare settings on 1,425 eligible days. Raising the naive trigger from severity
+1.0 to 1.5 reduced threshold-crossing days from 884 to 454 (430 fewer; 48.6%). At the
+proposed policy's unchanged cost gate of 1.5, raising the guard from 4.0 to 5.0 reduced
+guard-blocked gate-crossing days from 414 to 298, leaving 156 instead of 40 days
+unblocked. These are static-baseline daily threshold counts before cooldown, budget, or
+adaptive-model effects—not actual retrains. This compares the settings on the updated
+score scale and does not isolate the effect of replacing the old `1e-6` scale floor.
+Freeze any further development-tuned settings before running held-out data. The
+proposed residual trigger is approximately `cost_gate * residual_drift_threshold`
+(1.5 * 2.5 = 3.75), below the 5.0 guard.
 
 ## 4. Frozen evaluation
 

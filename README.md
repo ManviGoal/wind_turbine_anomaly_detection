@@ -43,6 +43,9 @@ Input drift is the average of the three largest feature-wise standardized shifts
 than a maximum across all non-constant features. Near-constant target sensors are
 excluded, and standard-deviation floors are 1% of the corresponding sensor's
 fitting-data range.
+When a day falls below the row minimum, its normal residuals are skipped by the
+decision rolling window; the next eligible day continues from the prior tail across
+that gap rather than imputing or carrying those rows.
 
 Initial models fit on the first 60% of normal-operation training rows and calibrate on
 the next 10%. Policies then score all status rows in the remaining training stream and
@@ -54,8 +57,14 @@ for fitting and the remaining 30% for recalibration. Alarms require 36 contiguou
 
 Reported metrics include event-level detection rate with Wilson 95% confidence
 intervals, lead time, false alarms per turbine-month, and retraining cost. Alarm metrics
-are reported both including and excluding downtime rows. These are simplified research
-metrics, **not** the official CARE score.
+are reported both including and excluding downtime rows. The latter excludes status 4
+only; status 3 service rows remain included. The output names this filter explicitly.
+These are simplified research metrics, **not** the official CARE score.
+
+For the fault-aware/cost-aware policy, a candidate retrain is rejected if its
+calibration residual z-score reaches `fault_guard_z`; the active model remains in place.
+The drift-triggered and fixed-schedule policies do not apply this veto, so the retraining
+log can quantify calibration guard misses for those comparisons.
 
 ### Farm A development results
 
@@ -68,15 +77,17 @@ excluding downtime can miss faults that occur during downtime.
 | Static | 3/6 (50.0%) | 0/6 (0.0%) | 4.03 | 4.27 |
 | Fixed schedule | 5/6 (83.3%) | 1/6 (16.7%) | 5.46 | 5.52 |
 
-Development-day decision counts also informed the thresholds: raising the naive
-drift-trigger severity from 1.0 to 1.5 reduced baseline trigger days from 179 to 119.
-For the proposed policy at cost gate 1.5, a guard threshold of 5 standardized residual
-units gave 63 baseline trigger days and 298 guard-blocked days, between the more
-restrictive 4-unit guard (22 and 414) and looser 6-unit guard (79 and 244). These are
-static-baseline development counts, not a fully adaptive policy comparison or proof of
-optimal settings; validate on Farm A development data before freezing configuration.
-With the residual drift scale at 2.5, cost gate 1.5 corresponds to a residual trigger
-near 3.75, leaving a 1.25 z-unit margin before the 5.0 guard.
+The settings comparison used 1,425 eligible Farm A development days from the
+static-baseline replay with the updated 1%-of-training-range scale floor. Raising the
+naive drift-trigger severity from 1.0 to 1.5 reduced threshold-crossing days from 884
+to 454 (430 fewer; 48.6%). For the proposed policy, the cost gate remains 1.5: changing
+the residual guard from 4.0 to 5.0 reduced guard-blocked gate-crossing days from 414
+to 298, leaving 156 rather than 40 days unblocked. These are daily threshold counts
+before cooldown, budget, or adaptive-model effects; they compare settings on the
+updated score scale and do not isolate the effect of replacing the old `1e-6` scale
+floor. They are not actual retrain counts or a proof of optimal settings. With the
+residual drift scale at 2.5, cost gate 1.5 corresponds to a residual trigger near 3.75,
+leaving a 1.25 z-unit margin before the 5.0 guard.
 
 ## End-to-end quick start (Windows PowerShell)
 
