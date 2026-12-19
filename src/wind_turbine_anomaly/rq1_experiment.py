@@ -183,7 +183,7 @@ def fit_bundle(history, template, train_frac, subsample, thr_mult, k_floor, min_
         "drift_features": drift_features,
         "scale_method": "training_range_floor_v1",
         "thr": float(max(k_floor, thr_mult * calibration_scores.quantile(0.999))),
-        "calibration_fault_z": candidate_calibration_z,
+        "calibration_fault_z": prior_calibration_z,
         "candidate_calibration_fault_z": candidate_calibration_z,
         "prior_model_calibration_z": prior_calibration_z,
     }
@@ -367,7 +367,7 @@ def simulate_dataset(
             continue
         last_retrain_attempt = day
         calibration_fault_suspected = (
-            updated["candidate_calibration_fault_z"] >= config["fault_guard_z"]
+            updated["prior_model_calibration_z"] >= config["fault_guard_z"]
         )
         calibration_guard_miss = calibration_fault_suspected and not guard_active
         calibration_veto_applied = (
@@ -390,7 +390,7 @@ def simulate_dataset(
                 on_update({
                     "type": "retraining_rejected",
                     "day": day,
-                    "reason": "candidate_calibration_fault",
+                    "reason": "prior_model_calibration_fault",
                     "rows_used": len(history),
                     "fit_seconds": elapsed,
                     "model_version": model_version,

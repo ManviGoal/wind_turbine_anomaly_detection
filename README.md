@@ -61,8 +61,11 @@ are reported both including and excluding downtime rows. The latter excludes sta
 only; status 3 service rows remain included. The output names this filter explicitly.
 These are simplified research metrics, **not** the official CARE score.
 
-For the fault-aware/cost-aware policy, a candidate retrain is rejected if its
-calibration residual z-score reaches `fault_guard_z`; the active model remains in place.
+For the fault-aware/cost-aware policy, the candidate window is scored against the
+active (prior) model and its existing calibration scale. If that prior-model residual
+z-score reaches `fault_guard_z`, the candidate is rejected and the active model remains
+in place. The candidate's own calibration z-score is also logged for diagnosis, but is
+not used as the veto because its own calibration can normalize away a developing fault.
 The drift-triggered and fixed-schedule policies do not apply this veto, so the retraining
 log can quantify calibration guard misses for those comparisons.
 

@@ -252,7 +252,31 @@ class PolicyDecisionTests(unittest.TestCase):
         self.assertFalse(prediction_day.fault_guard_active)
         self.assertLess(prediction_day.residual_drift_z, DEFAULT_CONFIG["fault_guard_z"])
 
-    def test_candidate_calibration_veto_applies_only_to_proposed_policy(self):
+    def test_developing_fault_veto_uses_prior_model_and_applies_only_to_proposed_policy(self):
+        size = 1200
+        x = pd.Series([float(i % 20) for i in range(size)])
+        fault = pd.Series([0.0] * 840 + list(pd.Series(range(360), dtype=float) / 359 * 10))
+        history = pd.DataFrame({
+            "x": x,
+            "sensor": x * 0.1 + fault,
+            "drift": 0.0,
+        })
+        calibration_template = {
+            "targets": ["sensor"],
+            "feats": {"sensor": ["x"]},
+            "models": {"sensor": ConstantModel()},
+            "mu": {"sensor": 0.0},
+            "sd": {"sensor": 1.0},
+            "features": ["x", "drift"],
+            "window": 10,
+        }
+        candidate = fit_bundle(
+            history, calibration_template, 0.7, 1, 1.2, 3.0, 1000
+        )
+        self.assertIsNotNone(candidate)
+        self.assertLess(candidate["candidate_calibration_fault_z"], DEFAULT_CONFIG["fault_guard_z"])
+        self.assertGreaterEqual(candidate["prior_model_calibration_z"], DEFAULT_CONFIG["fault_guard_z"])
+
         size = 5000
         frame = pd.DataFrame({
             "dataset_id": [10] * size,
@@ -262,13 +286,14 @@ class PolicyDecisionTests(unittest.TestCase):
             "status": [0] * size,
             "is_normal_op": [True] * size,
             "sensor": [1.0] * size,
+            "x": [float(i % 20) for i in range(size)],
             "drift": [100.0] * size,
         })
         bundle = {
             "models": {"sensor": ConstantModel()},
             "feats": {"sensor": []},
             "targets": ["sensor"],
-            "features": ["drift"],
+            "features": ["x", "drift"],
             "drift_features": ["drift"],
             "mu": {"sensor": 0.0},
             "sd": {"sensor": 1.0},
@@ -282,12 +307,6 @@ class PolicyDecisionTests(unittest.TestCase):
             "k_floor": 3.0,
             "input_mu": {"drift": 0.0},
             "input_sd": {"drift": 1.0},
-        }
-        candidate = {
-            **bundle,
-            "calibration_fault_z": 6.0,
-            "candidate_calibration_fault_z": 6.0,
-            "prior_model_calibration_z": 2.0,
         }
 
         for policy, expected_status, veto_applied in (
@@ -306,6 +325,18 @@ class PolicyDecisionTests(unittest.TestCase):
             self.assertEqual(retrains.status.tolist(), [expected_status])
             self.assertTrue(retrains.iloc[0].calibration_veto_applied == veto_applied)
             self.assertTrue(retrains.iloc[0].calibration_guard_miss)
+            self.assertEqual(
+                retrains.iloc[0].candidate_calibration_fault_z,
+                candidate["candidate_calibration_fault_z"],
+            )
+            self.assertEqual(
+                retrains.iloc[0].prior_model_calibration_z,
+                candidate["prior_model_calibration_z"],
+            )
+            self.assertEqual(
+                retrains.iloc[0].calibration_fault_z,
+                candidate["prior_model_calibration_z"],
+            )
             self.assertEqual(
                 any(update["type"] == "retraining_complete" for update in updates),
                 not veto_applied,

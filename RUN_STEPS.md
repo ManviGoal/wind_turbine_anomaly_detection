@@ -81,11 +81,13 @@ Default operational rules:
   previous tail across the gap.
 - All retraining policies fit on the previous 30 days of normal-operation rows and
   use 70% of that buffer for fitting and the trailing 30% for recalibration. Retrain
-  count, rows used, and measured fit time are reported as cost measures. Retraining
-  logs flag a calibration segment whose largest candidate-model standardized residual
-  reaches the configured fault-guard threshold; for the proposed policy this vetoes
-  the model swap. The naive and fixed-schedule policies log the same signal without
-  applying the veto, allowing guard misses to be counted. Labels are never used.
+  count, rows used, and measured fit time are reported as cost measures. Calibration
+  segments are scored against the active model and its existing calibration scale. If
+  that prior-model residual reaches the configured fault-guard threshold, the proposed
+  policy vetoes the model swap. The candidate's own calibration z-score is retained in
+  the log for diagnosis but does not drive the veto, since it can normalize away a
+  developing fault. The naive and fixed-schedule policies log the prior-model signal
+  without applying the veto, allowing guard misses to be counted. Labels are never used.
 - An alarm requires 36 contiguous scored source rows above threshold (six hours at
   10-minute sampling). Event and false-alarm metrics are reported both including all
   statuses and excluding status 4 only; status 3 service rows remain included. The
