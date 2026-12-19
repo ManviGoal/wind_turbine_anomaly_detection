@@ -69,14 +69,14 @@ def main():
         split = col(df, "train_test")
         feats = [c for c in df.columns if c.lower().endswith("_avg")]
         out = pd.DataFrame({
+            "farm": a.farm,
+            "dataset_id": int(p.stem),
             "ts": df[tcol],
             "split": df[split].astype(str).str.lower(),      # train | prediction
             "status": df[scol].astype(int),
             "is_normal_op": df[scol].isin(NORMAL_STATUS),
         })
         out = pd.concat([out, df[feats].astype("float32")], axis=1)
-        out.insert(0, "dataset_id", int(p.stem))
-        out.insert(0, "farm", a.farm)
         try:
             out.to_parquet(a.out / f"{p.stem}.parquet", index=False)
         except ImportError:
