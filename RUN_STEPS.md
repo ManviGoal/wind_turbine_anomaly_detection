@@ -56,18 +56,24 @@ stream before prediction.
 ## 3. Run and tune policies on Farm A development data
 
 ```powershell
-python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev
+python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev --config configs\rq1_dev_candidate.json --out results\A\rq1_dev_candidate_60_4_6
 ```
 
-Inspect `results\A\rq1_dev_summary.csv` and `results\A\rq1_dev_per_dataset.csv`.
-Only tune settings using development results. The Farm A sensitivity sweep is saved
-locally under `results\A\rq1_dev_sensitivity_full\`. The current comparison baseline (not yet the final held-out config) is
-`lookback_days=60`, `fault_guard_z=4.0`, `calibration_veto_z=4.0`, `cost_gate=1.5`,
-and `retrain_fit_frac=0.7` (30% calibration), recorded in
-`results\A\rq1_config_dev.json`. Because `results\` is
-excluded from Git, recreate these values in that JSON on a fresh clone. Keep the final
-version unchanged for every test run. Review the single-factor comparison and veto
-timing logs before freezing it.
+This writes the complete four-policy candidate run, including its exact config snapshot,
+to `results\A\rq1_dev_candidate_60_4_6\`. The tracked candidate config is
+`configs\rq1_dev_candidate.json`. The separate root-level
+`results\A\rq1_dev_*.csv` files currently correspond to a 30-day / guard-5 / veto-5
+rerun; do not treat them as the candidate results. All data and result files remain
+local and excluded from Git.
+
+The candidate was selected after examining four Farm A development settings, so this is
+an exploratory choice, not independent validation. On 60-day lookback, changing the
+veto threshold from 4 to 6 retained 5/6 detections and 17 false alarms, with 11
+successful retrains from 16 attempts and 70.4 fit seconds in the single-factor run.
+Five vetoes aligned with labelled periods as 2 pre-fault, 1 during an event and 2 on
+normal-labelled datasets. The complete four-policy rerun reproduced these counts with
+71.3 measured fit seconds. These are label-window alignments, not proof the vetoed
+windows were faulty.
 
 Default operational rules:
 
@@ -76,17 +82,17 @@ Default operational rules:
   configurable `drift_trigger_threshold` (default 1.5), with a 7-day minimum interval;
   it has no fault guard or retrain budget.
 - Proposed policy: require drift severity of at least 1.5, no active residual fault
-  guard (residual z >= `fault_guard_z`, default 5; the current dev config uses 4,
-  blocking for 7 days), a 7-day minimum interval, and no more than 12 retrains per
-  dataset per rolling year. The separate `calibration_veto_z` also defaults to 5 and
-  is currently 4 for the baseline comparison. The severity gate and annual budget are
-  the explicit cost-aware decision proxy.
+  guard (residual z >= `fault_guard_z`, candidate value 4, blocking for 7 days), a
+  7-day minimum interval, and no more than 12 retrains per dataset per rolling year.
+  The independent calibration veto threshold is `calibration_veto_z=6` for the
+  candidate (default 5). The severity gate and annual budget are the explicit
+  cost-aware decision proxy.
 - Drift and guard calculations use normal-operation rows only; a daily batch needs at
   least 72 such rows or the policy decision is deferred. Normal residuals from skipped
   days are omitted, so the next eligible day's decision rolling window resumes from the
   previous tail across the gap.
-- All retraining policies use the configured lookback of normal-operation rows (30 days
-  by default; 60 for the frozen Farm A dev config) and use 70% of that buffer for
+- All retraining policies use the configured lookback of normal-operation rows (60 days
+  for the Farm A development candidate) and use 70% of that buffer for
   fitting and the trailing 30% for recalibration. Retrain
   count, rows used, and measured fit time are reported as cost measures. Calibration
   segments are scored against the active model and its existing calibration scale. If
@@ -100,20 +106,22 @@ Default operational rules:
   statuses and excluding status 4 only; status 3 service rows remain included. The
   result files identify this filter as `status 4 excluded; status 3 service retained`.
 
-The comparison baseline yielded 5/6 detected events, 17 false alarms, 5 successful retrains
-(19 attempts), 156,464 normal rows used, and 86.4 measured fit seconds. Status-4-excluded
-detection was 0/6. The Wilson 95% interval for 5/6 is 0.44–0.97 and overlaps the other
-policies' intervals; this development sample does not establish superiority. Do not run held-out tests until the veto-timing review is complete and the final config
-is frozen; do not retune against test results.
+The development comparison across both 30- and 60-day lookbacks and the per-event
+detection matrix are summarized in the README. At 60 days, the proposed candidate
+detects 5/6 with downtime and 0/6 without it; fixed schedule alone detects event 10.
+Do not claim early warning from the proposed policy's downtime-only detections. The
+Wilson 95% interval for 5/6 is 0.44–0.97 and overlaps other policies' intervals; this
+small development sample does not establish superiority.
 
-## 4. Frozen evaluation
+## 4. Held-out evaluation (pending)
 
-Pass the same Farm A development config to Farm A test and Farms B and C:
+The held-out runs are planned for January and have not yet been performed. Once
+approved, run each farm exactly once with the same tracked development candidate:
 
 ```powershell
-python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config results\A\rq1_config_dev.json
-python -m wind_turbine_anomaly.rq1_experiment --farm B --role test --config results\A\rq1_config_dev.json
-python -m wind_turbine_anomaly.rq1_experiment --farm C --role test --config results\A\rq1_config_dev.json
+python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config configs\rq1_dev_candidate.json
+python -m wind_turbine_anomaly.rq1_experiment --farm B --role test --config configs\rq1_dev_candidate.json
+python -m wind_turbine_anomaly.rq1_experiment --farm C --role test --config configs\rq1_dev_candidate.json
 ```
 
 Each run writes role-specific outputs under `results\<farm>\`:

@@ -1,0 +1,16 @@
+{
+  "lookback_days": 60,
+  "retrain_fit_frac": 0.7,
+  "fixed_interval_days": 30,
+  "min_retrain_interval_days": 7,
+  "input_drift_threshold": 3.0,
+  "residual_drift_threshold": 2.5,
+  "drift_trigger_threshold": 1.5,
+  "fault_guard_z": 4.0,
+  "calibration_veto_z": 6.0,
+  "fault_guard_days": 7,
+  "cost_gate": 1.5,
+  "max_retrains_per_year": 12,
+  "min_buffer_rows": 1000,
+  "min_day_rows": 72
+}

@@ -75,45 +75,67 @@ comparisons.
 ### Farm A development results
 
 The following snapshot uses the 13 Farm A development datasets (6 labelled fault
-events). It is development data, not held-out test performance. Results excluding
-downtime can miss faults that occur during downtime. The current single-factor baseline
-config is `lookback_days=60`, `fault_guard_z=4.0`, `calibration_veto_z=4.0`,
-`cost_gate=1.5`, and `retrain_fit_frac=0.7` (30% calibration). It is saved locally in
-`results\A\rq1_config_dev.json`; results/config files remain excluded from Git. The
-final held-out config remains pending review of the single-factor and veto-timing logs.
+events). It is development data, not held-out test performance. The latest root-level
+`results\A\rq1_dev_*.csv` files and `results\A\rq1_config_dev.json` are the separate
+30-day / guard-5 / veto-5 rerun (37 retrains from 48 attempts, 11 vetoes); they are not
+the selected candidate comparison. The four single-factor comparisons below support
+carrying 60-day / guard-4 / veto-6 forward as the development candidate. The config is
+tracked at [configs/rq1_dev_candidate.json](./configs/rq1_dev_candidate.json), and a
+full candidate run is stored locally under
+`results\A\rq1_dev_candidate_60_4_6\`. Results folders remain excluded from Git.
 
-| Policy | Detected with downtime | Detected without downtime | False alarms / turbine-month with downtime | False alarms / turbine-month without downtime |
-|---|---:|---:|---:|---:|
-| Static | 3/6 (50.0%) | 0/6 (0.0%) | 4.03 | 4.27 |
-| Fixed schedule | 4/6 (66.7%) | 1/6 (16.7%) | 4.03 | 4.27 |
-| Drift-triggered | 2/6 (33.3%) | 1/6 (16.7%) | 3.09 | 3.26 |
-| Proposed, tuned | 5/6 (83.3%) | 0/6 (0.0%) | 4.03 | 4.27 |
+| Lookback / guard / veto | Proposed detected with downtime | Proposed detected without downtime | False alarms / turbine-month | Successful retrains / attempts | Fit time (s) | Vetoes: pre-fault / during / normal-labelled | Fault-related share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 60 / 4 / 4 | 5/6 | 0/6 | 4.03 | 5 / 19 | 86.4 | 4 / 1 / 9 | 36% |
+| 60 / 5 / 4 | 5/6 | 0/6 | 4.03 | 5 / 57 | 230.8 | 25 / 3 / 24 | 54% |
+| **60 / 4 / 6 candidate** | **5/6** | **0/6** | **4.03** | **11 / 16** | **70.4** | **2 / 1 / 2** | **60%** |
+| 30 / 4 / 4 | 5/6 | 0/6 | 4.27 | 11 / 14 | 81.5 | 1 / 0 / 2 | 33% |
 
-| Policy | Successful retrains | Retrain attempts | Normal rows used | Fit time (s) |
-|---|---:|---:|---:|---:|
-| Static | 0 | 0 | 0 | 0 |
-| Fixed schedule | 43 | 43 | 339,102 | 199.0 |
-| Drift-triggered | 82 | 82 | 650,042 | 378.3 |
-| Proposed, tuned | 5 | 19 | 156,464 | 86.4 |
+These are the four single-factor comparison runs. A separate full four-policy rerun
+with the 60/4/6 candidate reproduced its detection, false-alarm and retrain counts;
+measured proposed-policy fit time was 71.3 seconds rather than 70.4 seconds, a small
+runtime variation.
 
-The proposed policy matches the static and fixed-schedule false-alarm counts (17), but
-has four more false alarms than drift-triggered (13), which used 82 successful retrains.
-The proposed policy's 5/6 detection rate has a Wilson 95% interval of 0.44–0.97; the
-static policy's 3/6 interval is 0.19–0.81. These intervals overlap, so the small
-development sample does not establish superiority. The proposed policy detects 0/6 when
-status 4 downtime rows are excluded.
+Fault-related means the veto fell before or within a labelled fault window. These
+alignments are suggestive, not evidence that a vetoed window was faulty. Only 6 of 13
+datasets are fault-labelled (46%), so the candidate's 60% fault-related share is close
+to that dataset-level base rate; the veto counts are small and multiple vetoes within
+one dataset are not independent. The candidate was selected after inspecting these four
+development runs, so its apparent advantage is exploratory and may be optimistic. Its
+lower fit time and larger fault-related share are not proof of separation.
 
-The development-only sensitivity sweep covered 27 combinations of lookback (30/60/90
-days), guard (4/5/6), and cost gate (1.0/1.5/2.0), plus longer-calibration-share checks.
-The selected settings balance false alarms and retraining costs; they were not chosen
-by maximizing event detections. Of the proposed policy's 19 retrain attempts, 14 were
-vetoed after the prior model's calibration residual crossed the guard. Four veto
-windows preceded a labelled fault window, one overlapped a labelled event, and nine
-were on normal-labelled datasets. These windows are suspicious, not confirmed faults.
-A paired 40% calibration check at the selected settings also detected 5/6, with 18
-false alarms and 6 successful retrains, versus 17 false alarms and 5 retrains with the
-30% calibration share. Sweep outputs are local under
-`results\A\rq1_dev_sensitivity_full\`. None of the settings is validated on held-out data.
+For context, the four policies were also compared at both lookbacks. The 60-day column
+uses the candidate veto-6 result; the veto threshold does not affect the other policies.
+Detection without downtime excludes status 4 only and retains service rows (status 3).
+
+| Policy | 30-day detection with / without downtime | 30-day false alarms / turbine-month | 30-day retrains | 60-day detection with / without downtime | 60-day false alarms / turbine-month | 60-day retrains |
+|---|---:|---:|---:|---:|---:|---:|
+| Static | 3/6 / 0/6 | 4.03 | 0 | 3/6 / 0/6 | 4.03 | 0 |
+| Fixed schedule | 5/6 / 1/6 | 5.46 | 43 | 4/6 / 1/6 | 4.03 | 43 |
+| Drift-triggered | 5/6 / 1/6 | 6.17 | 112 | 2/6 / 1/6 | 3.09 | 82 |
+| Proposed | 5/6 / 0/6 | 4.27 | 11 | 5/6 / 0/6 | 4.03 | 11 |
+
+The per-event matrix is reported below; `D` means detection only when downtime rows
+are included, while `N` means detection remains after excluding status 4. The proposed
+policy detects 0/6 without downtime. Fixed schedule alone detects event 10 (gearbox
+failure) at the 60-day lookback; the proposed policy does not. Its additional detections
+over static (events 45 and 84) are on downtime rows, so normal-operation early-warning
+benefit has not been demonstrated.
+
+| Event | Fault | Static | Fixed schedule | Drift-triggered | Proposed 60-day candidate |
+|---:|---|:---:|:---:|:---:|:---:|
+| 10 | Gearbox failure | — | D | — | — |
+| 40 | Generator bearing failure | D | N | N | D |
+| 42 | Hydraulic group | D | — | — | D |
+| 45 | Hydraulic group | — | D | D | D |
+| 68 | Transformer failure | D | — | — | D |
+| 84 | Hydraulic group | — | D | — | D |
+
+The Wilson 95% interval for 5/6 is 0.44–0.97; the small Farm A development sample
+does not establish policy superiority. Status-4-excluded detection is a primary
+early-warning metric and remains 0/6 for the proposed policy. Held-out Farm A test,
+Farm B and Farm C runs have not been performed; they are pending the planned January
+evaluation and must use the same candidate config once each.
 
 ## End-to-end quick start (Windows PowerShell)
 
@@ -153,19 +175,18 @@ python -m wind_turbine_anomaly.fit_baseline --farm A --farm-dir "data\Wind Farm 
 python -m wind_turbine_anomaly.fit_baseline --farm B --farm-dir "data\Wind Farm B"
 python -m wind_turbine_anomaly.fit_baseline --farm C --farm-dir "data\Wind Farm C"
 
-# Tune on Farm A development data first
-python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev
+# Evaluate the selected development candidate
+python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev --config configs\rq1_dev_candidate.json --out results\A\rq1_dev_candidate_60_4_6
 ```
 
-Review `results\A\rq1_dev_summary.csv`. The current Farm A comparison config is saved in
-`results\A\rq1_config_dev.json`; it is not yet the final held-out config. Since
-`results\` is local-only, recreate the selected values in that file on a fresh clone
-after finalizing development tuning:
+The root-level development CSVs may represent a different local run; use the candidate
+output folder for the 60/4/6 report. Do not tune against held-out results. Held-out runs
+are pending and should be performed once per farm with the candidate:
 
 ```powershell
-python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config results\A\rq1_config_dev.json
-python -m wind_turbine_anomaly.rq1_experiment --farm B --role test --config results\A\rq1_config_dev.json
-python -m wind_turbine_anomaly.rq1_experiment --farm C --role test --config results\A\rq1_config_dev.json
+python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config configs\rq1_dev_candidate.json
+python -m wind_turbine_anomaly.rq1_experiment --farm B --role test --config configs\rq1_dev_candidate.json
+python -m wind_turbine_anomaly.rq1_experiment --farm C --role test --config configs\rq1_dev_candidate.json
 ```
 
 Each farm's `results` folder contains role-specific policy scores, per-dataset metrics,
