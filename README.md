@@ -64,20 +64,23 @@ These are simplified research metrics, **not** the official CARE score.
 
 For the fault-aware/cost-aware policy, the candidate window is scored against the
 active (prior) model and its existing calibration scale. If that prior-model residual
-z-score reaches `fault_guard_z`, the candidate is rejected and the active model remains
-in place. The candidate's own calibration z-score is also logged for diagnosis, but is
-not used as the veto because its own calibration can normalize away a developing fault.
-The drift-triggered and fixed-schedule policies do not apply this veto, so the retraining
-log can quantify calibration guard misses for those comparisons.
+z-score reaches `calibration_veto_z`, the candidate is rejected and the active model
+remains in place. This threshold is independent of the daily guard threshold
+(`fault_guard_z`); both default to 5.0. The candidate's own calibration z-score is also
+logged for diagnosis, but is not used as the veto because its own calibration can
+normalize away a developing fault. The drift-triggered and fixed-schedule policies do
+not apply this veto, so the retraining log can quantify guard misses for those
+comparisons.
 
 ### Farm A development results
 
 The following snapshot uses the 13 Farm A development datasets (6 labelled fault
 events). It is development data, not held-out test performance. Results excluding
-downtime can miss faults that occur during downtime. The tuned Farm A development
-config is `lookback_days=60`, `fault_guard_z=4.0`, `cost_gate=1.5`, and
-`retrain_fit_frac=0.7` (30% calibration). It is saved locally in
-`results\A\rq1_config_dev.json`; results/config files remain excluded from Git.
+downtime can miss faults that occur during downtime. The current single-factor baseline
+config is `lookback_days=60`, `fault_guard_z=4.0`, `calibration_veto_z=4.0`,
+`cost_gate=1.5`, and `retrain_fit_frac=0.7` (30% calibration). It is saved locally in
+`results\A\rq1_config_dev.json`; results/config files remain excluded from Git. The
+final held-out config remains pending review of the single-factor and veto-timing logs.
 
 | Policy | Detected with downtime | Detected without downtime | False alarms / turbine-month with downtime | False alarms / turbine-month without downtime |
 |---|---:|---:|---:|---:|
@@ -154,9 +157,10 @@ python -m wind_turbine_anomaly.fit_baseline --farm C --farm-dir "data\Wind Farm 
 python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev
 ```
 
-Review `results\A\rq1_dev_summary.csv`. The current tuned Farm A config is saved in
-`results\A\rq1_config_dev.json`. Since `results\` is local-only, recreate the tuned
-values above in that file on a fresh clone before evaluating held-out data:
+Review `results\A\rq1_dev_summary.csv`. The current Farm A comparison config is saved in
+`results\A\rq1_config_dev.json`; it is not yet the final held-out config. Since
+`results\` is local-only, recreate the selected values in that file on a fresh clone
+after finalizing development tuning:
 
 ```powershell
 python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config results\A\rq1_config_dev.json

@@ -33,6 +33,7 @@ DEFAULT_CONFIG = {
     "residual_drift_threshold": 2.5,
     "drift_trigger_threshold": 1.5,
     "fault_guard_z": 5.0,
+    "calibration_veto_z": 5.0,
     "fault_guard_days": 7,
     "cost_gate": 1.5,
     "max_retrains_per_year": 12,
@@ -367,7 +368,7 @@ def simulate_dataset(
             continue
         last_retrain_attempt = day
         calibration_fault_suspected = (
-            updated["prior_model_calibration_z"] >= config["fault_guard_z"]
+            updated["prior_model_calibration_z"] >= config["calibration_veto_z"]
         )
         calibration_guard_miss = calibration_fault_suspected and not guard_active
         calibration_veto_applied = (
@@ -378,6 +379,8 @@ def simulate_dataset(
                 "dataset_id": int(day_rows.dataset_id.iloc[0]), "policy": policy,
                 "timestamp": end_time, "status": "rejected_calibration_fault",
                 "rows_used": len(history), "fit_seconds": elapsed,
+                "fault_guard_z": config["fault_guard_z"],
+                "calibration_veto_z": config["calibration_veto_z"],
                 "fault_guard_active_before_retrain": guard_active,
                 "calibration_fault_suspected": calibration_fault_suspected,
                 "calibration_guard_miss": calibration_guard_miss,
@@ -394,6 +397,8 @@ def simulate_dataset(
                     "rows_used": len(history),
                     "fit_seconds": elapsed,
                     "model_version": model_version,
+                    "fault_guard_z": config["fault_guard_z"],
+                    "calibration_veto_z": config["calibration_veto_z"],
                     "calibration_fault_z": updated["calibration_fault_z"],
                     "candidate_calibration_fault_z": updated["candidate_calibration_fault_z"],
                     "prior_model_calibration_z": updated["prior_model_calibration_z"],
@@ -414,6 +419,8 @@ def simulate_dataset(
             "dataset_id": int(day_rows.dataset_id.iloc[0]), "policy": policy,
             "timestamp": end_time, "status": "retrained",
             "rows_used": len(history), "fit_seconds": elapsed,
+            "fault_guard_z": config["fault_guard_z"],
+            "calibration_veto_z": config["calibration_veto_z"],
             "fault_guard_active_before_retrain": guard_active,
             "calibration_fault_suspected": calibration_fault_suspected,
             "calibration_guard_miss": calibration_guard_miss,
@@ -431,6 +438,8 @@ def simulate_dataset(
                 "from_version": previous_version,
                 "model_version": model_version,
                 "threshold": float(bundle["thr"]),
+                "fault_guard_z": config["fault_guard_z"],
+                "calibration_veto_z": config["calibration_veto_z"],
                 "fault_guard_active_before_retrain": guard_active,
                 "calibration_fault_suspected": calibration_fault_suspected,
                 "calibration_guard_miss": calibration_guard_miss,
@@ -457,7 +466,7 @@ def load_config(path):
             if value <= 0:
                 raise ValueError(f"{key} must be positive")
     for key in ("input_drift_threshold", "residual_drift_threshold", "drift_trigger_threshold",
-                "fault_guard_z", "cost_gate"):
+                "fault_guard_z", "calibration_veto_z", "cost_gate"):
         if config[key] <= 0:
             raise ValueError(f"{key} must be positive")
     if not 0 < config["retrain_fit_frac"] < 1:

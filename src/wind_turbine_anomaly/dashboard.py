@@ -245,6 +245,10 @@ def drain_updates(state):
                 "calibration_guard_miss": update["calibration_guard_miss"],
                 "calibration_veto_applied": update["calibration_veto_applied"],
                 "calibration_fault_z": update["calibration_fault_z"],
+                "candidate_calibration_fault_z": update["candidate_calibration_fault_z"],
+                "prior_model_calibration_z": update["prior_model_calibration_z"],
+                "fault_guard_z": update["fault_guard_z"],
+                "calibration_veto_z": update["calibration_veto_z"],
             })
         elif kind == "retraining_rejected":
             farm_state["training"] = False
@@ -257,6 +261,10 @@ def drain_updates(state):
                 "seconds": round(update["fit_seconds"], 2),
                 "calibration_guard_miss": update["calibration_guard_miss"],
                 "calibration_fault_z": update["calibration_fault_z"],
+                "candidate_calibration_fault_z": update["candidate_calibration_fault_z"],
+                "prior_model_calibration_z": update["prior_model_calibration_z"],
+                "fault_guard_z": update["fault_guard_z"],
+                "calibration_veto_z": update["calibration_veto_z"],
             })
         elif kind == "retraining_skipped":
             farm_state["training"] = False
@@ -328,13 +336,15 @@ def render_farm(farm, farm_state):
             )
             if latest.get("calibration_guard_miss"):
                 st.warning(
-                    "Calibration window crossed the residual guard threshold "
-                    f"({latest['calibration_fault_z']:.2f} z) before it had fired."
+                    "Prior-model calibration residual exceeded the calibration veto "
+                    f"threshold ({latest['calibration_veto_z']:.1f} z); the daily "
+                    f"guard threshold was {latest['fault_guard_z']:.1f} z."
                 )
         elif latest["event"].startswith("Candidate rejected"):
             st.warning(
-                f"Candidate not activated · calibration residual "
-                f"{latest['calibration_fault_z']:.2f} z reached the guard threshold."
+                f"Candidate not activated · prior-model calibration residual "
+                f"{latest['calibration_fault_z']:.2f} z reached the calibration "
+                f"veto threshold ({latest['calibration_veto_z']:.1f} z)."
             )
 
     history = farm_state["history"]

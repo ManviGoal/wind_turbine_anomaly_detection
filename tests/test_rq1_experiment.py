@@ -342,6 +342,32 @@ class PolicyDecisionTests(unittest.TestCase):
                 not veto_applied,
             )
 
+        separate_threshold_config = {
+            **DEFAULT_CONFIG,
+            "fault_guard_z": 4.0,
+            "calibration_veto_z": 6.0,
+        }
+        near_threshold_candidate = {
+            **candidate,
+            "calibration_fault_z": 5.5,
+            "prior_model_calibration_z": 5.5,
+        }
+        with patch(
+            "wind_turbine_anomaly.rq1_experiment.fit_bundle",
+            return_value=near_threshold_candidate,
+        ):
+            _, retrains, _ = simulate_dataset(
+                frame,
+                bundle,
+                "fault_aware_cost_aware",
+                separate_threshold_config,
+            )
+
+        self.assertEqual(retrains.status.tolist(), ["retrained"])
+        self.assertFalse(retrains.iloc[0].calibration_fault_suspected)
+        self.assertEqual(retrains.iloc[0].fault_guard_z, 4.0)
+        self.assertEqual(retrains.iloc[0].calibration_veto_z, 6.0)
+
 
 if __name__ == "__main__":
     unittest.main()
