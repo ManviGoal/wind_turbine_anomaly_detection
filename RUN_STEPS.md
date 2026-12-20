@@ -60,10 +60,12 @@ python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev
 ```
 
 Inspect `results\A\rq1_dev_summary.csv` and `results\A\rq1_dev_per_dataset.csv`.
-Only tune settings using the development results. The defaults are recorded in
-`results\A\rq1_config_dev.json`; edit that JSON if needed and rerun with
-`--config results\A\rq1_config_dev.json`. Keep the final version unchanged for every
-test run.
+Only tune settings using development results. The Farm A sensitivity sweep is saved
+locally under `results\A\rq1_dev_sensitivity_full\`. Its selected config is
+`lookback_days=60`, `fault_guard_z=4.0`, `cost_gate=1.5`, and `retrain_fit_frac=0.7`
+(30% calibration), recorded in `results\A\rq1_config_dev.json`. Because `results\` is
+excluded from Git, recreate these values in that JSON on a fresh clone. Keep the final
+version unchanged for every test run.
 
 Default operational rules:
 
@@ -72,15 +74,17 @@ Default operational rules:
   configurable `drift_trigger_threshold` (default 1.5), with a 7-day minimum interval;
   it has no fault guard or retrain budget.
 - Proposed policy: require drift severity of at least 1.5, no active residual fault
-  guard (residual z >= 5 blocks for 7 days), a 7-day minimum interval, and no more than
-  12 retrains per dataset per rolling year. The severity gate and annual budget are the
-  explicit cost-aware decision proxy.
+  guard (residual z >= 5 by default; the frozen Farm A dev config uses 4, blocking for
+  7 days), a 7-day minimum interval, and no more than 12 retrains per dataset per
+  rolling year. The severity gate and annual budget are the explicit cost-aware
+  decision proxy.
 - Drift and guard calculations use normal-operation rows only; a daily batch needs at
   least 72 such rows or the policy decision is deferred. Normal residuals from skipped
   days are omitted, so the next eligible day's decision rolling window resumes from the
   previous tail across the gap.
-- All retraining policies fit on the previous 30 days of normal-operation rows and
-  use 70% of that buffer for fitting and the trailing 30% for recalibration. Retrain
+- All retraining policies use the configured lookback of normal-operation rows (30 days
+  by default; 60 for the frozen Farm A dev config) and use 70% of that buffer for
+  fitting and the trailing 30% for recalibration. Retrain
   count, rows used, and measured fit time are reported as cost measures. Calibration
   segments are scored against the active model and its existing calibration scale. If
   that prior-model residual reaches the configured fault-guard threshold, the proposed
@@ -93,17 +97,12 @@ Default operational rules:
   statuses and excluding status 4 only; status 3 service rows remain included. The
   result files identify this filter as `status 4 excluded; status 3 service retained`.
 
-On the Farm A development baseline, the updated 1%-of-training-range scale floor was
-used to compare settings on 1,425 eligible days. Raising the naive trigger from severity
-1.0 to 1.5 reduced threshold-crossing days from 884 to 454 (430 fewer; 48.6%). At the
-proposed policy's unchanged cost gate of 1.5, raising the guard from 4.0 to 5.0 reduced
-guard-blocked gate-crossing days from 414 to 298, leaving 156 instead of 40 days
-unblocked. These are static-baseline daily threshold counts before cooldown, budget, or
-adaptive-model effects—not actual retrains. This compares the settings on the updated
-score scale and does not isolate the effect of replacing the old `1e-6` scale floor.
-Freeze any further development-tuned settings before running held-out data. The
-proposed residual trigger is approximately `cost_gate * residual_drift_threshold`
-(1.5 * 2.5 = 3.75), below the 5.0 guard.
+The selected config yielded 5/6 detected events, 17 false alarms, 5 successful retrains
+(19 attempts), 156,464 normal rows used, and 86.4 measured fit seconds. Status-4-excluded
+detection was 0/6. The Wilson 95% interval for 5/6 is 0.44–0.97 and overlaps the other
+policies' intervals; this development sample does not establish superiority. These
+settings are frozen in the local dev config for held-out runs; do not retune against
+test results.
 
 ## 4. Frozen evaluation
 

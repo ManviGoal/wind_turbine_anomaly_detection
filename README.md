@@ -51,8 +51,9 @@ Initial models fit on the first 60% of normal-operation training rows and calibr
 the next 10%. Policies then score all status rows in the remaining training stream and
 prediction period, including service and downtime; otherwise labelled failures that
 occur entirely during downtime would be excluded from detection evaluation. Adaptive
-retraining still uses only the previous 30 days of normal-operation rows, with 70% used
-for fitting and the remaining 30% for recalibration. Alarms require 36 contiguous
+retraining uses the configured lookback of normal-operation rows (30 days by default);
+70% is used for fitting and the remaining 30% for recalibration by default. The frozen
+Farm A development settings below use a 60-day lookback. Alarms require 36 contiguous
 10-minute scored source rows above threshold.
 
 Reported metrics include event-level detection rate with Wilson 95% confidence
@@ -72,25 +73,44 @@ log can quantify calibration guard misses for those comparisons.
 ### Farm A development results
 
 The following snapshot uses the 13 Farm A development datasets (6 labelled fault
-events). It is development data, not held-out test performance. In particular, results
-excluding downtime can miss faults that occur during downtime.
+events). It is development data, not held-out test performance. Results excluding
+downtime can miss faults that occur during downtime. The tuned Farm A development
+config is `lookback_days=60`, `fault_guard_z=4.0`, `cost_gate=1.5`, and
+`retrain_fit_frac=0.7` (30% calibration). It is saved locally in
+`results\A\rq1_config_dev.json`; results/config files remain excluded from Git.
 
 | Policy | Detected with downtime | Detected without downtime | False alarms / turbine-month with downtime | False alarms / turbine-month without downtime |
 |---|---:|---:|---:|---:|
 | Static | 3/6 (50.0%) | 0/6 (0.0%) | 4.03 | 4.27 |
-| Fixed schedule | 5/6 (83.3%) | 1/6 (16.7%) | 5.46 | 5.52 |
+| Fixed schedule | 4/6 (66.7%) | 1/6 (16.7%) | 4.03 | 4.27 |
+| Drift-triggered | 2/6 (33.3%) | 1/6 (16.7%) | 3.09 | 3.26 |
+| Proposed, tuned | 5/6 (83.3%) | 0/6 (0.0%) | 4.03 | 4.27 |
 
-The settings comparison used 1,425 eligible Farm A development days from the
-static-baseline replay with the updated 1%-of-training-range scale floor. Raising the
-naive drift-trigger severity from 1.0 to 1.5 reduced threshold-crossing days from 884
-to 454 (430 fewer; 48.6%). For the proposed policy, the cost gate remains 1.5: changing
-the residual guard from 4.0 to 5.0 reduced guard-blocked gate-crossing days from 414
-to 298, leaving 156 rather than 40 days unblocked. These are daily threshold counts
-before cooldown, budget, or adaptive-model effects; they compare settings on the
-updated score scale and do not isolate the effect of replacing the old `1e-6` scale
-floor. They are not actual retrain counts or a proof of optimal settings. With the
-residual drift scale at 2.5, cost gate 1.5 corresponds to a residual trigger near 3.75,
-leaving a 1.25 z-unit margin before the 5.0 guard.
+| Policy | Successful retrains | Retrain attempts | Normal rows used | Fit time (s) |
+|---|---:|---:|---:|---:|
+| Static | 0 | 0 | 0 | 0 |
+| Fixed schedule | 43 | 43 | 339,102 | 199.0 |
+| Drift-triggered | 82 | 82 | 650,042 | 378.3 |
+| Proposed, tuned | 5 | 19 | 156,464 | 86.4 |
+
+The proposed policy matches the static and fixed-schedule false-alarm counts (17), but
+has four more false alarms than drift-triggered (13), which used 82 successful retrains.
+The proposed policy's 5/6 detection rate has a Wilson 95% interval of 0.44–0.97; the
+static policy's 3/6 interval is 0.19–0.81. These intervals overlap, so the small
+development sample does not establish superiority. The proposed policy detects 0/6 when
+status 4 downtime rows are excluded.
+
+The development-only sensitivity sweep covered 27 combinations of lookback (30/60/90
+days), guard (4/5/6), and cost gate (1.0/1.5/2.0), plus longer-calibration-share checks.
+The selected settings balance false alarms and retraining costs; they were not chosen
+by maximizing event detections. Of the proposed policy's 19 retrain attempts, 14 were
+vetoed after the prior model's calibration residual crossed the guard. Four veto
+windows preceded a labelled fault window, one overlapped a labelled event, and nine
+were on normal-labelled datasets. These windows are suspicious, not confirmed faults.
+A paired 40% calibration check at the selected settings also detected 5/6, with 18
+false alarms and 6 successful retrains, versus 17 false alarms and 5 retrains with the
+30% calibration share. Sweep outputs are local under
+`results\A\rq1_dev_sensitivity_full\`. None of the settings is validated on held-out data.
 
 ## End-to-end quick start (Windows PowerShell)
 
@@ -134,8 +154,9 @@ python -m wind_turbine_anomaly.fit_baseline --farm C --farm-dir "data\Wind Farm 
 python -m wind_turbine_anomaly.rq1_experiment --farm A --role dev
 ```
 
-Review `results\A\rq1_dev_summary.csv`. Freeze the settings in
-`results\A\rq1_config_dev.json` before evaluating held-out data:
+Review `results\A\rq1_dev_summary.csv`. The current tuned Farm A config is saved in
+`results\A\rq1_config_dev.json`. Since `results\` is local-only, recreate the tuned
+values above in that file on a fresh clone before evaluating held-out data:
 
 ```powershell
 python -m wind_turbine_anomaly.rq1_experiment --farm A --role test --config results\A\rq1_config_dev.json
